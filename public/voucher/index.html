@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Voucher Verification</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f0f2f5; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 24px 16px; color: #1e293b; }
+  .card { background: #fff; border-radius: 16px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); max-width: 440px; width: 100%; overflow: hidden; }
+  .header { background: linear-gradient(135deg, #059669, #047857); padding: 28px 24px; color: #fff; text-align: center; }
+  .header h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .header .voucher-num { font-size: 14px; opacity: 0.85; font-family: monospace; letter-spacing: 0.5px; }
+  .body { padding: 24px; }
+  .status-badge { display: inline-block; padding: 4px 14px; border-radius: 20px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+  .status-active { background: #d1fae5; color: #047857; }
+  .status-redeemed { background: #ede9fe; color: #7c3aed; }
+  .status-expired { background: #fef3c7; color: #b45309; }
+  .status-suspended { background: #ffedd5; color: #c2410c; }
+  .status-void { background: #f3f4f6; color: #9ca3af; }
+  .balance-section { text-align: center; margin: 24px 0; padding: 20px; background: #f8fafc; border-radius: 12px; }
+  .balance-label { font-size: 13px; color: #64748b; margin-bottom: 6px; }
+  .balance-amount { font-size: 36px; font-weight: 800; color: #059669; }
+  .balance-note { font-size: 12px; color: #94a3b8; margin-top: 6px; }
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+  .info-item label { display: block; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 2px; }
+  .info-item span { font-size: 14px; color: #1e293b; font-weight: 500; }
+  .instructions { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 14px; margin-top: 8px; font-size: 13px; color: #065f46; line-height: 1.5; }
+  .instructions label { display: block; font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px; margin-bottom: 4px; color: #047857; }
+  .footer { text-align: center; padding: 16px 24px; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+  .loading { text-align: center; padding: 60px 24px; color: #64748b; }
+  .loading .spinner { width: 32px; height: 32px; border: 3px solid #e2e8f0; border-top-color: #059669; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error-card { text-align: center; padding: 48px 24px; }
+  .error-card .icon { font-size: 48px; margin-bottom: 12px; }
+  .error-card h2 { font-size: 18px; color: #475569; margin-bottom: 8px; }
+  .error-card p { font-size: 14px; color: #94a3b8; }
+  .redeem-note { text-align: center; font-size: 12px; color: #94a3b8; margin-top: 18px; padding-top: 14px; border-top: 1px dashed #e2e8f0; }
+</style>
+</head>
+<body>
+<div class="card" id="app">
+  <div class="loading">
+    <div class="spinner"></div>
+    <div>Verifying voucher...</div>
+  </div>
+</div>
+
+<script>
+(function() {
+  // This page is verification-only. It never redeems a voucher — cashiers must
+  // log into the staff portal to complete a redemption.
+  var params = new URLSearchParams(window.location.search);
+  var voucher = params.get('voucher');
+  var key = params.get('key');
+  var app = document.getElementById('app');
+  var apiBase = window.location.origin + '/staff-api';
+
+  if (voucher && key) {
+    fetchAndRender(voucher, key);
+  } else {
+    app.innerHTML = renderError('Missing Information', 'This link is missing the voucher number or verification key. Please use the QR code or link provided on the voucher.');
+  }
+
+  function fetchAndRender(voucherNumber, verifyKey) {
+    fetch(apiBase + '/voucher-lookup?voucher=' + encodeURIComponent(voucherNumber) + '&key=' + encodeURIComponent(verifyKey))
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (!data.ok) {
+          app.innerHTML = renderError('Not Found', 'No voucher found for this link. Please check the QR code or link and try again.');
+          return;
+        }
+        app.innerHTML = renderVoucher(data);
+      })
+      .catch(function() {
+        app.innerHTML = renderError('Connection Error', 'Could not connect to the server. Please try again later.');
+      });
+  }
+
+  function renderError(title, msg) {
+    return '<div class="error-card"><div class="icon">&#127915;</div><h2>' + esc(title) + '</h2><p>' + esc(msg) + '</p></div>';
+  }
+
+  function renderVoucher(d) {
+    var statusClass = 'status-' + d.status;
+    var statusLabel = d.status.charAt(0).toUpperCase() + d.status.slice(1);
+    var bizName = d.business_name || 'International Food Market';
+    var logoImg = d.logo ? '<img src="' + apiBase + '/' + d.logo + '" alt="" style="max-height:40px;margin-bottom:6px" /><br>' : '';
+
+    var restrictionLabels = { unrestricted: 'Unrestricted', groceries: 'Groceries only', meat: 'Meat only', custom: d.restriction_note || 'Custom' };
+
+    var html = '<div class="header">'
+      + logoImg
+      + '<h1>' + esc(bizName) + '</h1>'
+      + '<div class="voucher-num">' + esc(d.voucher_number) + '</div>'
+      + '</div>'
+      + '<div class="body">'
+      + '<div style="text-align:center;margin-bottom:8px"><span class="status-badge ' + statusClass + '">' + esc(statusLabel) + '</span></div>';
+
+    if (d.status === 'active') {
+      var amountStr = d.has_fixed_amount ? ('$' + parseFloat(d.remaining_balance != null ? d.remaining_balance : d.original_amount).toFixed(2)) : 'No Fixed Limit';
+      html += '<div class="balance-section">'
+        + '<div class="balance-label">Available Amount</div>'
+        + '<div class="balance-amount">' + esc(amountStr) + '</div>'
+        + (d.has_fixed_amount && d.original_amount != null && d.remaining_balance != null && parseFloat(d.remaining_balance) < parseFloat(d.original_amount)
+            ? '<div class="balance-note">Original amount: $' + parseFloat(d.original_amount).toFixed(2) + '</div>' : '')
+        + (!d.has_fixed_amount ? '<div class="balance-note">Follow POS account instructions below</div>' : '')
+        + '</div>';
+    } else {
+      html += '<div class="balance-section" style="background:#f9fafb">'
+        + '<div class="balance-label">This voucher is ' + esc(statusLabel.toLowerCase()) + '</div>'
+        + '</div>';
+    }
+
+    html += '<div class="info-grid">'
+      + '<div class="info-item"><label>Recipient Name</label><span>' + esc(d.recipient_name || 'Not Provided') + '</span></div>'
+      + '<div class="info-item"><label>Reference Number</label><span>' + esc(d.recipient_reference_number || 'Not Provided') + '</span></div>'
+      + '<div class="info-item"><label>Organization</label><span>' + esc(d.organization_name || 'Not Provided') + '</span></div>'
+      + '<div class="info-item"><label>Expiration</label><span>' + (d.expiration_date ? esc(formatDate(d.expiration_date)) : 'None') + '</span></div>'
+      + '<div class="info-item"><label>Restriction</label><span>' + esc(restrictionLabels[d.purchase_restriction] || 'Unrestricted') + '</span></div>'
+      + '</div>';
+
+    if (d.cashier_instructions) {
+      html += '<div class="instructions"><label>Cashier Instructions</label>' + esc(d.cashier_instructions) + '</div>';
+    }
+
+    html += '<div class="redeem-note">To redeem this voucher, the cashier must verify it here and complete redemption in the staff portal.</div>'
+      + '</div>'
+      + '<div class="footer">' + esc(bizName) + ' &middot; Voucher Verification</div>';
+
+    return html;
+  }
+
+  function formatDate(isoDate) {
+    var dt = new Date(isoDate + 'T12:00:00');
+    return dt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+  }
+
+  function esc(s) {
+    if (!s) return '';
+    var d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+})();
+</script>
+</body>
+</html>

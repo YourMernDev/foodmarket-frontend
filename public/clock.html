@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Time Clock — IFM Orlando</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; position: relative; overflow: hidden; }
+  body::before { content: ''; position: fixed; top: -120px; right: -120px; width: 400px; height: 400px; background: rgba(255,255,255,0.08); border-radius: 50%; }
+  body::after { content: ''; position: fixed; bottom: -80px; left: -80px; width: 300px; height: 300px; background: rgba(255,255,255,0.06); border-radius: 50%; }
+  .clock-card { width: 100%; max-width: 420px; background: rgba(0,0,0,0.20); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border-radius: 28px; padding: 44px 36px 36px; box-shadow: 0 8px 32px rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.10); text-align: center; position: relative; z-index: 1; }
+  .clock-title { font-size: 24px; font-weight: 800; color: #fff; margin-bottom: 2px; letter-spacing: -0.3px; text-shadow: 0 1px 2px rgba(0,0,0,0.1); }
+  .clock-sub { font-size: 13px; color: rgba(255,255,255,0.6); margin-bottom: 20px; font-weight: 500; }
+  .clock-time { font-size: 40px; font-weight: 800; color: #fff; margin-bottom: 2px; font-variant-numeric: tabular-nums; letter-spacing: -1px; text-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  .clock-date { font-size: 13px; color: rgba(255,255,255,0.55); margin-bottom: 28px; font-weight: 500; }
+  .id-display { width: 100%; padding: 18px; font-size: 30px; font-weight: 800; text-align: center; border: 1px solid rgba(255,255,255,0.10); border-radius: 16px; background: rgba(0,0,0,0.20); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #fff; letter-spacing: 14px; margin-bottom: 14px; outline: none; caret-color: transparent; transition: border-color 0.2s, box-shadow 0.2s; }
+  .id-display::placeholder { letter-spacing: normal; font-weight: 500; font-size: 15px; color: rgba(255,255,255,0.40); }
+  .id-display:focus { border-color: rgba(255,255,255,0.30); box-shadow: 0 0 0 4px rgba(255,255,255,0.08); }
+  .numpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 20px; }
+  .numpad button { height: 62px; font-size: 24px; font-weight: 700; border: 1px solid rgba(255,255,255,0.18); border-radius: 16px; background: rgba(255,255,255,0.18); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #fff; cursor: pointer; transition: transform 0.1s, background 0.15s, border-color 0.15s; font-family: inherit; -webkit-tap-highlight-color: transparent; }
+  .numpad button:hover { background: rgba(255,255,255,0.28); border-color: rgba(255,255,255,0.25); transform: translateY(-1px); }
+  .numpad button:active { transform: scale(0.95); background: rgba(255,255,255,0.32); }
+  .numpad .clear { background: rgba(239,68,68,0.35); border-color: rgba(239,68,68,0.30); color: #fff; font-size: 14px; font-weight: 800; letter-spacing: 0.5px; }
+  .numpad .clear:hover { background: rgba(239,68,68,0.50); border-color: rgba(239,68,68,0.40); }
+  .numpad .backspace { background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.7); font-size: 22px; border-color: rgba(255,255,255,0.10); }
+  .numpad .backspace:hover { background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.18); }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .btn { padding: 18px; font-size: 17px; font-weight: 800; border: 1px solid rgba(255,255,255,0.10); border-radius: 16px; cursor: pointer; transition: transform 0.1s, background 0.15s, border-color 0.15s, box-shadow 0.15s; font-family: inherit; -webkit-tap-highlight-color: transparent; letter-spacing: 0.5px; text-transform: uppercase; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .btn:hover { transform: translateY(-2px); }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.20; cursor: not-allowed; transform: none; box-shadow: none; }
+  .btn-in { background: rgba(16,185,129,0.25); color: rgba(255,255,255,0.45); border-color: rgba(16,185,129,0.20); }
+  .btn-in.lit { background: rgba(16,185,129,0.6); color: #fff; border-color: rgba(16,185,129,0.7); box-shadow: 0 0 28px rgba(16,185,129,0.45), 0 0 70px rgba(16,185,129,0.2); animation: pulse-green 2s ease-in-out infinite; }
+  .btn-in:hover:not(:disabled) { background: rgba(16,185,129,0.50); border-color: rgba(16,185,129,0.45); color: #fff; }
+  .btn-out { background: rgba(239,68,68,0.25); color: rgba(255,255,255,0.45); border-color: rgba(239,68,68,0.20); }
+  .btn-out.lit { background: rgba(239,68,68,0.6); color: #fff; border-color: rgba(239,68,68,0.7); box-shadow: 0 0 28px rgba(239,68,68,0.45), 0 0 70px rgba(239,68,68,0.2); animation: pulse-red 2s ease-in-out infinite; }
+  .btn-out:hover:not(:disabled) { background: rgba(239,68,68,0.50); border-color: rgba(239,68,68,0.45); color: #fff; }
+  @keyframes pulse-green { 0%, 100% { box-shadow: 0 0 24px rgba(16,185,129,0.35), 0 0 60px rgba(16,185,129,0.15); } 50% { box-shadow: 0 0 32px rgba(16,185,129,0.5), 0 0 80px rgba(16,185,129,0.2); } }
+  @keyframes pulse-red { 0%, 100% { box-shadow: 0 0 24px rgba(239,68,68,0.35), 0 0 60px rgba(239,68,68,0.15); } 50% { box-shadow: 0 0 32px rgba(239,68,68,0.5), 0 0 80px rgba(239,68,68,0.2); } }
+  .result { margin-top: 18px; padding: 14px 16px; border-radius: 14px; font-size: 14px; font-weight: 600; display: none; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .result.success { display: block; background: rgba(16,185,129,0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.20); }
+  .result.error { display: block; background: rgba(239,68,68,0.15); color: #fca5a5; border: 1px solid rgba(239,68,68,0.20); }
+  .result .emp-name { font-weight: 800; }
+  .result .time { font-weight: 700; }
+
+  /* Portrait: stack everything */
+  .clock-left { text-align: center; margin-bottom: 20px; }
+  .clock-left .clock-time { text-align: center; }
+  .clock-left .clock-date { text-align: center; margin-bottom: 16px; }
+  .actions { margin-top: 12px; }
+
+  /* Landscape tablet */
+  @media (min-width: 768px) and (orientation: landscape) {
+    .clock-card { max-width: 780px; padding: 32px 40px; display: grid; grid-template-columns: 1fr 1.3fr; grid-template-rows: 1fr auto; gap: 0 36px; }
+    .clock-left { display: flex; flex-direction: column; justify-content: center; text-align: left; margin-bottom: 0; }
+    .clock-left .clock-title { font-size: 26px; }
+    .clock-left .clock-time { font-size: 48px; margin-bottom: 2px; text-align: left; }
+    .clock-left .clock-date { margin-bottom: 24px; text-align: left; }
+    .clock-left .id-display { letter-spacing: 10px; font-size: 24px; padding: 14px; }
+    .clock-left .actions { margin-top: 8px; }
+    .clock-right { display: flex; flex-direction: column; justify-content: center; }
+    .numpad { margin-bottom: 0; gap: 8px; }
+    .numpad button { height: 72px; font-size: 26px; }
+    .btn { padding: 14px; font-size: 15px; }
+    .result { grid-column: 1 / -1; }
+  }
+
+  /* Large landscape (kiosk / big tablet) */
+  @media (min-width: 1024px) and (orientation: landscape) {
+    .clock-card { max-width: 920px; padding: 40px 52px; gap: 0 48px; }
+    .numpad { gap: 10px; }
+    .numpad button { height: 82px; font-size: 30px; border-radius: 18px; }
+    .clock-left .id-display { font-size: 28px; padding: 16px; border-radius: 18px; }
+    .btn { padding: 18px; font-size: 17px; border-radius: 18px; }
+    .clock-left .clock-time { font-size: 58px; }
+    .clock-left .clock-title { font-size: 30px; }
+    .clock-left .clock-date { font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="clock-card">
+  <div class="clock-left">
+    <img id="clockLogo" src="" alt="" style="max-height:48px;object-fit:contain;margin-bottom:8px;display:none;border-radius:8px" />
+    <div class="clock-title">Time Clock</div>
+    <div class="clock-sub" id="clockBizName">IFM Orlando</div>
+    <div class="clock-time" id="liveTime"></div>
+    <div class="clock-date" id="liveDate"></div>
+    <input type="text" class="id-display" id="idDisplay" placeholder="Enter 4-Digit ID" readonly>
+    <div class="actions">
+      <button class="btn btn-in" id="btnIn" onclick="punch('clock_in')" disabled>Clock In</button>
+      <button class="btn btn-out" id="btnOut" onclick="punch('clock_out')" disabled>Clock Out</button>
+    </div>
+  </div>
+
+  <div class="clock-right">
+    <div class="numpad">
+      <button onclick="addDigit('1')">1</button>
+      <button onclick="addDigit('2')">2</button>
+      <button onclick="addDigit('3')">3</button>
+      <button onclick="addDigit('4')">4</button>
+      <button onclick="addDigit('5')">5</button>
+      <button onclick="addDigit('6')">6</button>
+      <button onclick="addDigit('7')">7</button>
+      <button onclick="addDigit('8')">8</button>
+      <button onclick="addDigit('9')">9</button>
+      <button class="clear" onclick="clearAll()">Clear</button>
+      <button onclick="addDigit('0')">0</button>
+      <button class="backspace" onclick="backspace()">⌫</button>
+    </div>
+  </div>
+
+  <div class="result" id="result"></div>
+</div>
+
+<script>
+const API_BASE = window.location.origin + '/staff-api';
+
+const display = document.getElementById('idDisplay');
+const btnIn = document.getElementById('btnIn');
+const btnOut = document.getElementById('btnOut');
+const resultEl = document.getElementById('result');
+const timeEl = document.getElementById('liveTime');
+const dateEl = document.getElementById('liveDate');
+
+let busy = false;
+
+fetch(API_BASE + '/config').then(r => r.json()).then(cfg => {
+  if (cfg.logo) { const el = document.getElementById('clockLogo'); el.src = API_BASE + '/' + cfg.logo; el.style.display = 'block'; }
+  if (cfg.businessName) document.getElementById('clockBizName').textContent = cfg.businessName;
+}).catch(() => {});
+
+function updateClock() {
+  const now = new Date();
+  timeEl.textContent = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true });
+  dateEl.textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+updateClock();
+setInterval(updateClock, 1000);
+
+function addDigit(d) {
+  if (busy || display.value.length >= 4) return;
+  display.value += d;
+  hideResult();
+  updateButtons();
+}
+
+function clearAll() {
+  if (busy) return;
+  display.value = '';
+  updateButtons();
+  hideResult();
+}
+
+function backspace() {
+  if (busy) return;
+  display.value = display.value.slice(0, -1);
+  updateButtons();
+  hideResult();
+}
+
+// No status lookup: which action is correct (and whether the ID is even
+// valid) is determined entirely server-side by POST /time-clock/entries —
+// both buttons simply become available once a 4-digit ID is entered, and the
+// backend's own duplicate-punch/invalid-ID checks (see index.php) are what
+// actually accept or reject the punch.
+function updateButtons() {
+  const hasId = display.value.length === 4 && !busy;
+  btnIn.disabled = !hasId;
+  btnOut.disabled = !hasId;
+  btnIn.classList.toggle('lit', hasId);
+  btnOut.classList.toggle('lit', hasId);
+}
+
+function hideResult() { resultEl.className = 'result'; resultEl.style.display = 'none'; }
+
+function showResult(type, html) {
+  resultEl.className = 'result ' + type;
+  resultEl.innerHTML = html;
+  resultEl.style.display = 'block';
+}
+
+async function punch(action) {
+  const employeeId = display.value.trim();
+  if (!employeeId || busy) return;
+
+  busy = true;
+  const label = action === 'clock_in' ? 'Clocked In' : 'Clocked Out';
+  const time = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  updateButtons();
+
+  try {
+    const res = await fetch(API_BASE + '/time-clock/entries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employeeId, action, source: 'public_clock' })
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch {
+      showResult('error', 'Server error — refreshing...');
+      setTimeout(() => window.location.reload(), 2000);
+      return;
+    }
+    if (res.ok) {
+      // The employee's name comes back on the punch response itself
+      // (mapClockEntry() always includes employeeName) — no separate lookup
+      // needed to show who just punched.
+      const empName = data.entry?.employeeName || employeeId;
+      showResult('success', '<span class="emp-name">' + empName + '</span> — ' + label + ' at <span class="time">' + time + '</span>');
+    } else {
+      // Surfaces the backend's own error text verbatim — e.g. "Already
+      // clocked in. Cannot repeat.", "You must clock in before clocking
+      // out.", or "Invalid Employee ID" (404). That validation lives
+      // entirely server-side in POST /time-clock/entries and is untouched.
+      showResult('error', data.error || 'Clock failed — try again');
+    }
+  } catch (e) {
+    showResult('error', 'Cannot reach server — refreshing...');
+    setTimeout(() => window.location.reload(), 2000);
+    return;
+  } finally {
+    busy = false;
+    display.value = '';
+    updateButtons();
+    setTimeout(() => { hideResult(); }, 6000);
+  }
+}
+
+// Auto-refresh every 2 hours to keep page fresh on kiosk/iPad (skipped mid-entry)
+setInterval(() => { if (!display.value && !busy) window.location.reload(); }, 2 * 60 * 60 * 1000);
+
+document.addEventListener('keydown', function(e) {
+  if (e.key >= '0' && e.key <= '9') addDigit(e.key);
+  else if (e.key === 'Backspace') { e.preventDefault(); backspace(); }
+  else if (e.key === 'Escape') clearAll();
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+RewriteEngine On
+RewriteBase /staff/
+
+# If the requested file or directory exists, serve it directly
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+# Otherwise serve index.html (SPA routing)
+RewriteRule ^ index.html [L]

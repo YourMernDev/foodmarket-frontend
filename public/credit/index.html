@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Credit Memo - IFM Orlando</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f0f2f5; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 24px 16px; color: #1e293b; }
+  .card { background: #fff; border-radius: 16px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); max-width: 440px; width: 100%; overflow: hidden; }
+  .header { background: linear-gradient(135deg, #2563eb, #1d4ed8); padding: 28px 24px; color: #fff; text-align: center; }
+  .header h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .header .memo-num { font-size: 14px; opacity: 0.85; font-family: monospace; letter-spacing: 0.5px; }
+  .body { padding: 24px; }
+  .status-badge { display: inline-block; padding: 4px 14px; border-radius: 20px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+  .status-issued { background: #dbeafe; color: #1d4ed8; }
+  .status-redeemed { background: #ede9fe; color: #7c3aed; }
+  .status-void { background: #f3f4f6; color: #9ca3af; }
+  .balance-section { text-align: center; margin: 24px 0; padding: 20px; background: #f8fafc; border-radius: 12px; }
+  .balance-label { font-size: 13px; color: #64748b; margin-bottom: 6px; }
+  .balance-amount { font-size: 40px; font-weight: 800; color: #2563eb; }
+  .balance-original { font-size: 13px; color: #94a3b8; margin-top: 4px; }
+  .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  .info-item label { display: block; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 2px; }
+  .info-item span { font-size: 14px; color: #1e293b; font-weight: 500; }
+  .divider { height: 1px; background: #e2e8f0; margin: 20px 0; }
+  .history-title { font-size: 14px; font-weight: 700; color: #475569; margin-bottom: 12px; }
+  .history-empty { font-size: 13px; color: #94a3b8; text-align: center; padding: 16px; }
+  .redemption { padding: 12px; background: #faf5ff; border-radius: 8px; margin-bottom: 8px; border-left: 3px solid #7c3aed; }
+  .redemption .amount { font-weight: 700; color: #7c3aed; font-size: 16px; }
+  .redemption .meta { font-size: 12px; color: #64748b; margin-top: 4px; }
+  .redemption .note { font-size: 12px; color: #475569; margin-top: 4px; font-style: italic; }
+  .footer { text-align: center; padding: 16px 24px; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+  .loading { text-align: center; padding: 60px 24px; color: #64748b; }
+  .loading .spinner { width: 32px; height: 32px; border: 3px solid #e2e8f0; border-top-color: #2563eb; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error-card { text-align: center; padding: 48px 24px; }
+  .error-card .icon { font-size: 48px; margin-bottom: 12px; }
+  .error-card h2 { font-size: 18px; color: #475569; margin-bottom: 8px; }
+  .error-card p { font-size: 14px; color: #94a3b8; }
+  .progress-bar { height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, #2563eb, #7c3aed); border-radius: 3px; transition: width 0.5s ease; }
+  .lookup-form { padding: 24px; }
+  .lookup-form h2 { font-size: 16px; color: #1e293b; margin-bottom: 4px; }
+  .lookup-form p { font-size: 13px; color: #94a3b8; margin-bottom: 20px; }
+  .lookup-form .field { margin-bottom: 16px; }
+  .lookup-form label { display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.3px; }
+  .lookup-form input { width: 100%; padding: 12px 14px; border: 1.5px solid #e2e8f0; border-radius: 10px; font-size: 15px; font-family: inherit; outline: none; transition: border-color 0.2s; }
+  .lookup-form input:focus { border-color: #2563eb; }
+  .lookup-form input::placeholder { color: #cbd5e1; }
+  .lookup-form .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+  .lookup-btn { width: 100%; padding: 14px; background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #fff; border: none; border-radius: 10px; font-size: 15px; font-weight: 600; cursor: pointer; font-family: inherit; transition: opacity 0.2s; }
+  .lookup-btn:hover { opacity: 0.9; }
+  .lookup-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .lookup-error { background: #fef2f2; color: #dc2626; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; text-align: center; }
+  .back-link { display: block; text-align: center; margin-top: 16px; font-size: 13px; color: #2563eb; cursor: pointer; text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="card" id="app">
+  <div class="loading">
+    <div class="spinner"></div>
+    <div>Looking up your credit memo...</div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const params = new URLSearchParams(window.location.search);
+  const memo = params.get('memo');
+  const key = params.get('key');
+  const app = document.getElementById('app');
+  const apiBase = window.location.origin + '/staff-api';
+
+  if (memo && key) {
+    fetchAndRender('memo=' + encodeURIComponent(memo) + '&key=' + encodeURIComponent(key));
+  } else {
+    showLookupForm();
+  }
+
+  function fetchAndRender(queryString) {
+    app.innerHTML = '<div class="loading"><div class="spinner"></div><div>Looking up your credit memo...</div></div>';
+    fetch(apiBase + '/credit-lookup?' + queryString)
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (!data.ok) {
+          app.innerHTML = renderError('Not Found', 'No credit memo found. Please check your memo number and phone number and try again.');
+          if (!key) app.innerHTML += '<div class="back-link" onclick="location.href=location.pathname">Try Again</div>';
+          return;
+        }
+        app.innerHTML = renderMemo(data);
+        if (!key) app.innerHTML += '<div class="back-link" onclick="location.href=location.pathname">Look Up Another</div>';
+      })
+      .catch(function() {
+        app.innerHTML = renderError('Connection Error', 'Could not connect to the server. Please try again later.');
+        if (!key) app.innerHTML += '<div class="back-link" onclick="location.href=location.pathname">Try Again</div>';
+      });
+  }
+
+  function showLookupForm() {
+    app.innerHTML = '<div class="header"><h1>IFM Orlando</h1><div class="memo-num">Credit Memo Lookup</div></div>'
+      + '<div class="lookup-form">'
+      + '<h2>Check Your Credit Balance</h2>'
+      + '<p>Enter your credit memo number and the phone number on file to look up your balance.</p>'
+      + '<div id="lookup-error"></div>'
+      + '<div class="field"><label>Credit Memo Number</label>'
+      + '<input id="f-memo" type="text" placeholder="CCM-123456" autocomplete="off" />'
+      + '<div class="hint">Found on your printed credit memo</div></div>'
+      + '<div class="field"><label>Phone Number</label>'
+      + '<input id="f-phone" type="tel" placeholder="(407) 555-0123" autocomplete="off" /></div>'
+      + '<button class="lookup-btn" id="lookup-btn" type="button">Look Up Credit</button>'
+      + '<div style="margin-top:16px;padding:12px;background:#f8fafc;border-radius:8px;font-size:11px;color:#64748b;line-height:1.5;text-align:center">'
+      + 'Your credit memo number and phone number are private. Do not share them with anyone. '
+      + 'Only use this page to check your own credit balance.</div>'
+      + '</div>'
+      + '<div class="footer">IFM Orlando &middot; Credit Memo Lookup</div>';
+
+    document.getElementById('lookup-btn').addEventListener('click', handleLookup);
+    document.getElementById('f-memo').addEventListener('keydown', function(e) { if (e.key === 'Enter') handleLookup(); });
+    document.getElementById('f-phone').addEventListener('keydown', function(e) { if (e.key === 'Enter') handleLookup(); });
+  }
+
+  function handleLookup() {
+    var memoVal = (document.getElementById('f-memo').value || '').trim();
+    var phoneVal = (document.getElementById('f-phone').value || '').trim();
+    var errEl = document.getElementById('lookup-error');
+
+    if (!memoVal) { errEl.innerHTML = '<div class="lookup-error">Please enter your credit memo number.</div>'; return; }
+    if (!phoneVal) { errEl.innerHTML = '<div class="lookup-error">Please enter your phone number.</div>'; return; }
+    errEl.innerHTML = '';
+
+    fetchAndRender('memo=' + encodeURIComponent(memoVal) + '&phone=' + encodeURIComponent(phoneVal));
+  }
+
+  function renderError(title, msg) {
+    return '<div class="error-card"><div class="icon">&#128269;</div><h2>' + esc(title) + '</h2><p>' + esc(msg) + '</p></div>';
+  }
+
+  function renderMemo(d) {
+    var remaining = parseFloat(d.remaining_balance);
+    var total = parseFloat(d.total);
+    var usedPct = total > 0 ? Math.round(((total - remaining) / total) * 100) : 0;
+    var statusClass = 'status-' + d.status;
+    var statusLabel = d.status === 'issued' ? 'Active' : d.status === 'redeemed' ? 'Fully Redeemed' : d.status.charAt(0).toUpperCase() + d.status.slice(1);
+
+    var dateStr = '';
+    if (d.memo_date) {
+      var dt = new Date(d.memo_date + 'T12:00:00');
+      dateStr = dt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    } else if (d.created_at) {
+      dateStr = new Date(d.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    }
+
+    var bizName = d.business_name || 'IFM Orlando';
+    var logoImg = d.logo ? '<img src="' + apiBase + '/' + d.logo + '" alt="" style="max-height:40px;margin-bottom:6px" /><br>' : '';
+
+    var html = '<div class="header">'
+      + logoImg
+      + '<h1>' + esc(bizName) + '</h1>'
+      + '<div class="memo-num">' + esc(d.memo_number) + '</div>'
+      + '</div>'
+      + '<div class="body">'
+      + '<div style="text-align:center;margin-bottom:16px"><span class="status-badge ' + statusClass + '">' + esc(statusLabel) + '</span></div>';
+
+    if (d.status === 'issued') {
+      html += '<div class="balance-section">'
+        + '<div class="balance-label">Available Balance</div>'
+        + '<div class="balance-amount">$' + remaining.toFixed(2) + '</div>'
+        + (remaining < total ? '<div class="balance-original">Original credit: $' + total.toFixed(2) + '</div>' : '')
+        + '<div class="progress-bar"><div class="progress-fill" style="width:' + (100 - usedPct) + '%"></div></div>'
+        + '</div>';
+    } else if (d.status === 'redeemed') {
+      html += '<div class="balance-section" style="background:#faf5ff">'
+        + '<div class="balance-label">Credit Fully Used</div>'
+        + '<div class="balance-amount" style="color:#7c3aed;font-size:28px">$' + total.toFixed(2) + '</div>'
+        + '<div class="balance-original">This credit has been fully redeemed</div>'
+        + '</div>';
+    } else {
+      html += '<div class="balance-section" style="background:#f9fafb">'
+        + '<div class="balance-label">Credit Voided</div>'
+        + '<div class="balance-amount" style="color:#9ca3af;font-size:28px">$' + total.toFixed(2) + '</div>'
+        + '</div>';
+    }
+
+    html += '<div class="info-grid">'
+      + '<div class="info-item"><label>Customer</label><span>' + esc(d.customer_name || '—') + '</span></div>'
+      + '<div class="info-item"><label>Date Issued</label><span>' + esc(dateStr) + '</span></div>'
+      + '</div>';
+
+    if (d.redemptions && d.redemptions.length > 0) {
+      html += '<div class="divider"></div>'
+        + '<div class="history-title">Redemption History</div>';
+      d.redemptions.forEach(function(r) {
+        var rDate = new Date(r.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        html += '<div class="redemption">'
+          + '<div class="amount">-$' + parseFloat(r.amount).toFixed(2) + '</div>'
+          + '<div class="meta">' + esc(rDate) + ' &middot; by ' + esc(r.redeemed_by) + '</div>'
+          + (r.note ? '<div class="note">' + esc(r.note) + '</div>' : '')
+          + '</div>';
+      });
+    } else if (d.status === 'issued') {
+      html += '<div class="divider"></div>'
+        + '<div class="history-title">Redemption History</div>'
+        + '<div class="history-empty">No redemptions yet</div>';
+    }
+
+    html += '</div>'
+      + '<div class="footer">Do not share your credit memo number or phone number with anyone.<br>' + esc(bizName) + ' &middot; Credit Memo Lookup</div>';
+
+    return html;
+  }
+
+  function esc(s) {
+    if (!s) return '';
+    var d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+})();
+</script>
+</body>
+</html>
