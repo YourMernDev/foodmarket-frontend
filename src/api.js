@@ -1,5 +1,5 @@
 // ─── API Base URL ─────────────────────────────────────────────────────────────
-// Priority: VITE_API_URL env var → localStorage override for local dev → same-origin /staff-api
+// Priority: VITE_API_URL env var → localStorage override for local dev → same-origin /api
 export const API_BASE = (() => {
   const envUrl = import.meta.env.VITE_API_URL
   if (envUrl) return envUrl.replace(/\/$/, '')
@@ -18,7 +18,7 @@ export const API_BASE = (() => {
     } catch {}
   }
 
-  return `${window.location.origin}/staff-api`
+  return `${window.location.origin}/api`
 })()
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

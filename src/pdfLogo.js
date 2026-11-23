@@ -1,10 +1,11 @@
+import { appPath } from './frontEnd.js'
 // Shared logo loader for all generated PDFs.
 // Loads staff/logo.png once, converts to a data URL for jsPDF, and caches it.
 let cachedLogo
 
 export async function loadPdfLogo() {
   if (cachedLogo !== undefined) return cachedLogo
-  for (const src of ['/staff/logo.png', '/logo.png', 'logo.png']) {
+  for (const src of [appPath('/logo.png'), '/logo.png', 'logo.png']) {
     try {
       const img = new Image()
       img.crossOrigin = 'anonymous'

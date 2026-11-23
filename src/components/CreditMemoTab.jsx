@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { Fragment, useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
@@ -3552,7 +3553,7 @@ const FUNDING_TYPES = ['Community assistance', 'Individual gift', 'Business spon
 
 function voucherLookupBase(config) {
   if (config?.voucherLookupUrl) return config.voucherLookupUrl.replace(/\/?$/, '/')
-  if (typeof window !== 'undefined') return `${window.location.origin}/staff/voucher/`
+  if (typeof window !== 'undefined') return `${window.location.origin}${appPath('/voucher/')}`
   return 'https://app.ifmorlando.com/staff/voucher/'
 }
 

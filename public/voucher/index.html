@@ -54,7 +54,7 @@
   var voucher = params.get('voucher');
   var key = params.get('key');
   var app = document.getElementById('app');
-  var apiBase = window.location.origin + '/staff-api';
+  var apiBase = window.location.origin + '/api';
 
   if (voucher && key) {
     fetchAndRender(voucher, key);

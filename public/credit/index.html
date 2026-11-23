@@ -70,7 +70,7 @@
   const memo = params.get('memo');
   const key = params.get('key');
   const app = document.getElementById('app');
-  const apiBase = window.location.origin + '/staff-api';
+  const apiBase = window.location.origin + '/api';
 
   if (memo && key) {
     fetchAndRender('memo=' + encodeURIComponent(memo) + '&key=' + encodeURIComponent(key));

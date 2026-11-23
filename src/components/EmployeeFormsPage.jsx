@@ -1,3 +1,4 @@
+import { EMPLOYEE_FORMS_PATTERN } from '../frontEnd.js'
 import { useEffect, useRef, useState } from 'react'
 import { employeeFormsCall, employeeFormsUpload } from '../api.js'
 import EmployeeFormFields from './EmployeeFormFields.jsx'
@@ -8,7 +9,7 @@ import SignaturePad from './SignaturePad.jsx'
 // form session (kept in this tab's sessionStorage only, 2 h from the last action).
 // Answers are saved on the server per form, so nothing is lost if the session
 // runs out — they confirm a new code and carry on.
-const LINK_TOKEN = (window.location.pathname.match(/^\/staff\/forms\/([A-Za-z0-9_-]+)/) || [])[1] || ''
+const LINK_TOKEN = (window.location.pathname.match(EMPLOYEE_FORMS_PATTERN) || [])[1] || ''
 const SESSION_KEY = `orv_forms_session_${LINK_TOKEN.slice(0, 12)}`
 
 function readSession() {

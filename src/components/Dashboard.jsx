@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 const OrdersTab = lazy(() => import('./OrdersTab.jsx'))
@@ -411,7 +412,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
           if (a.type === 'missing' && !alertedEmployees.current.has(a.employeeId)) {
             alertedEmployees.current.add(a.employeeId)
             if ('Notification' in window && Notification.permission === 'granted') {
-              new Notification('Attendance Alert', { body: a.message, icon: '/staff/icons/icon-192.png', tag: `late-${a.employeeId}` })
+              new Notification('Attendance Alert', { body: a.message, icon: appPath('/icons/icon-192.png'), tag: `late-${a.employeeId}` })
             }
             if (toast) toast.warning(a.message)
           }
@@ -461,7 +462,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
       const body = count === 1
         ? `Order #${newOrders[0]?.number || newOrders[0]?.id} from ${firstCustomer}`
         : `${count} new orders received`
-      new Notification('New Order!', { body, icon: '/staff/icons/icon-192.png', tag: 'new-order' })
+      new Notification('New Order!', { body, icon: appPath('/icons/icon-192.png'), tag: 'new-order' })
     }
 
     // In-app toast

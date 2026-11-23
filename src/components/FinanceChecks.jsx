@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -401,7 +402,7 @@ function CheckPreview({ check, signed, bank = null, checkNumber = '' }) {
     return (
       <div className="chk-preview full" aria-label="Check preview">
         <div className="chk-full-band" />
-        <img className="chk-full-logo" src="/staff/logo.png" alt="" onError={e => { e.currentTarget.style.display = 'none' }} />
+        <img className="chk-full-logo" src={appPath('/logo.png')} alt="" onError={e => { e.currentTarget.style.display = 'none' }} />
         <div className="chk-full-company"><strong>{bank.companyName || 'Company name'}</strong><br />{[bank.companyLine2, bank.address1, bank.address2].filter(Boolean).map((l, i) => <span key={i}>{l}<br /></span>)}</div>
         <div className="chk-full-frac">{bank.fractional}</div>
         <div className="chk-full-no"><strong>Check No.</strong> {checkNumber || '····'}</div>

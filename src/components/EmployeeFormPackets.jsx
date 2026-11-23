@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useEffect, useState } from 'react'
 import { fetchOnboardingPackets, postOnboardingPacket } from '../api.js'
 import { EMPLOYEE_FORM_TYPES, EMPLOYEE_FORMS_LINK_EXPIRY, employeeFormLabel } from '../employeeForms.js'
@@ -28,7 +29,7 @@ function when(iso) {
 }
 
 // Show the link on the address the manager is using (in local dev the server only sees the API host).
-const linkOnThisSite = link => `${window.location.origin}/staff/forms/${String(link || '').split('/').pop()}`
+const linkOnThisSite = link => `${window.location.origin}${appPath('/forms/')}${String(link || '').split('/').pop()}`
 
 export default function EmployeeFormPackets({ token, employeeRowId, employeeName, employeeEmail }) {
   const [packets, setPackets] = useState([])

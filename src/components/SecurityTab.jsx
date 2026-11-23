@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import RowActionsMenu from './RowActionsMenu.jsx'
 import { API_BASE } from '../api.js'
@@ -210,7 +211,7 @@ export default function SecurityTab({ session, toast, access }) {
                   items={[
                     canTrust && { key: 'trust', icon: ICONS.shield, title: 'Trust this device', hint: 'No emailed code here for 1 year',
                       run: () => setConfirm({ msg: `Trust ${s.employee}'s ${describeDevice(s.device)}? They won't be asked for an emailed code when signing in on it.`, run: () => post(`/security/sessions/${s.id}/trust`, 'Device will be trusted within a minute') }) },
-                    canMakeFrontEnd && { key: 'frontend', icon: ICONS.tablet, title: 'Make front end device', hint: 'Clock-number keypad at /staff/front',
+                    canMakeFrontEnd && { key: 'frontend', icon: ICONS.tablet, title: 'Make front end device', hint: `Clock-number keypad at ${appPath('/front')}`,
                       run: () => { setFrontEndFor(s); setFrontEndName('') } },
                     canSignOut && { key: 'signout', icon: ICONS.signOut, title: 'Sign out', hint: 'Ends this sign-in now', danger: true,
                       run: () => setConfirm({ msg: `Sign ${s.employee} out on ${describeDevice(s.device)}?`, run: () => post(`/security/sessions/${s.id}/revoke`, 'Signed out') }) },
@@ -223,7 +224,7 @@ export default function SecurityTab({ session, toast, access }) {
       </Card>
 
       {access?.has('frontEnd.manageDevices') && (
-        <Card title="Front end devices" subtitle="Store tablets where staff sign in with their clock number at /staff/front.">
+        <Card title="Front end devices" subtitle={`Store tablets where staff sign in with their clock number at ${appPath('/front')}.`}>
           <FrontEndDevicesPanel token={token} refreshKey={(data?.sessions || []).map(s => `${s.id}:${s.frontEndDevice || ''}`).join(',')} />
         </Card>
       )}
@@ -349,7 +350,7 @@ export default function SecurityTab({ session, toast, access }) {
             <div className="cm-icon">🖥️</div>
             <p className="cm-message">
               Make {frontEndFor.employee}'s {describeDevice(frontEndFor.device)} a front end device?
-              Within a minute it shows the clock-number keypad at /staff/front (on the store internet).
+              Within a minute it shows the clock-number keypad at {appPath('/front')} (on the store internet).
             </p>
             <input className="form-input" autoFocus value={frontEndName} onChange={e => setFrontEndName(e.target.value)} placeholder="Name, e.g. Front register" maxLength={100} style={{ marginBottom: 14 }} />
             <div className="cm-actions">

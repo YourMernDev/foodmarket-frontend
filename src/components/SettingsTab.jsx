@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useEffect, useId, useMemo, useState, useCallback, useRef } from 'react'
 import ConfirmModal from './ConfirmModal.jsx'
 import { API_BASE, fetchInventoryProducts } from '../api.js'
@@ -293,7 +294,7 @@ function StatusPill({ type = 'neutral', children }) {
 
 function ClockPageLink() {
   const [copied, setCopied] = useState(false)
-  const url = window.location.origin + '/staff/clock.html'
+  const url = window.location.origin + appPath('/clock.html')
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="settings-help-box">

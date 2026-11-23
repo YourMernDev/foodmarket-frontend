@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import {
@@ -142,7 +143,7 @@ async function loadLogoForPdf() {
   try {
     const img = new Image()
     img.crossOrigin = 'anonymous'
-    img.src = '/staff/logo.png'
+    img.src = appPath('/logo.png')
     await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject })
     const canvas = document.createElement('canvas')
     canvas.width = img.width; canvas.height = img.height

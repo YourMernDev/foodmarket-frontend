@@ -1,3 +1,4 @@
+import { appPath } from '../frontEnd.js'
 import { useCallback, useEffect, useState } from 'react'
 import { API_BASE, getStoreDevice, saveStoreDevice, clearStoreDevice, setFrontEndDeviceLabelPrinter, pairFrontEndDevice } from '../api.js'
 import { useToast } from './Toast.jsx'
@@ -106,9 +107,9 @@ export default function FrontEndDevicesPanel({ token, refreshKey = '' }) {
     <>
       <div className="settings-help-box">
         A front end device is a shared store tablet. Open this page <strong>on the tablet itself</strong>, give it a name and tap
-        “Make this a front end device”. Then open <strong>/staff/front</strong> on it: staff sign in there with their 4-digit clock number.
+        “Make this a front end device”. Then open <strong>{appPath('/front')}</strong> on it: staff sign in there with their 4-digit clock number.
         It only works while the tablet is on the store internet (Trusted networks, below).
-        <br />Labels station: pick a <strong>Label printer</strong> for the device, then open <strong>/staff/labels</strong> on it —
+        <br />Labels station: pick a <strong>Label printer</strong> for the device, then open <strong>{appPath('/labels')}</strong> on it —
         Shelf Labels runs there with nobody signed in and prints only to that printer.
       </div>
 
@@ -158,7 +159,7 @@ export default function FrontEndDevicesPanel({ token, refreshKey = '' }) {
 
       <form onSubmit={addWithCode} className="fed-pair">
         <div className="fed-pair-title">Add with setup code</div>
-        <div className="form-label-hint">Open <strong>/staff/labels</strong> on the new tablet — it shows a 6-digit code. Enter it here; nobody needs to sign in on the tablet.</div>
+        <div className="form-label-hint">Open <strong>{appPath('/labels')}</strong> on the new tablet — it shows a 6-digit code. Enter it here; nobody needs to sign in on the tablet.</div>
         <div className="fed-pair-row">
           <div>
             <label className="form-label">Setup code</label>
