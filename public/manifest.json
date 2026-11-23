@@ -1,7 +1,7 @@
 {
   "name": "Staff Portal",
   "short_name": "Staff",
-  "description": "Orvion Staff Order Management",
+  "description": "International Food Market staff portal",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
