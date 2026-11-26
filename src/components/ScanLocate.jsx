@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fetchInventoryProducts, fetchProductLocations, saveProductLocation, deleteProductLocation, fetchAisles } from '../api.js'
-import { AISLE_TYPES, aisleTypeOf, aisleLabel, normalizeAisleCode, resolveAisleScan } from '../aisles.js'
+import { AISLE_TYPES, aisleTypeOf, aisleLabel, resolveAisleScan, isAisleScan, sectionText } from '../aisles.js'
 import BarcodeScanner from './BarcodeScanner.jsx'
 
 // Scan to locate — walk the store and record product locations without opening
@@ -85,8 +85,7 @@ export default function ScanLocate({ token, onClose }) {
 
   async function handleCode(code) {
     const list = st.current.aisles || []
-    const aisleCode = normalizeAisleCode(code).replace(/^AISLE[:-]/, '')
-    if (aisleCode && list.some(a => a.code === aisleCode)) return handleAisle(code)
+    if (isAisleScan(list, code)) return handleAisle(code)
     return handleProduct(code)
   }
 
@@ -94,14 +93,21 @@ export default function ScanLocate({ token, onClose }) {
     const s = st.current
     const r = resolveAisleScan(s.aisles || [], code, s.type)
     if (r.error) { setNote({ kind: 'err', text: r.error }); return }
-    setAisle(r.aisle); setSection(''); setShelf('')
-    st.current = { ...st.current, aisle: r.aisle, section: '', shelf: '' }
+    const sec = r.section || ''
+    setAisle(r.aisle); setSection(sec); setShelf('')
+    st.current = { ...st.current, aisle: r.aisle, section: sec, shelf: '' }
     if (s.product && !hasParts(r.aisle)) {
       await save(s.product, r.aisle, '', '')
       return
     }
-    if (s.product) setNote({ kind: 'ok', text: `${aisleLabel(r.aisle)} — tap a ${aisleTypeOf(r.aisle.location_type).section.toLowerCase()} / ${aisleTypeOf(r.aisle.location_type).shelf.toLowerCase()}, or Save.` })
-    else setNote({ kind: 'ok', text: s.sticky ? `Sticky ${aisleLabel(r.aisle)} — now scan products.` : `${aisleLabel(r.aisle)} — scan a product first, then its aisle.` })
+    if (s.product && sec) setNote({ kind: 'ok', text: `${aisleLabel(r.aisle)} · ${sectionText(sec)} — tap a shelf, or Save.` })
+    else if (s.product) setNote({ kind: 'ok', text: `${aisleLabel(r.aisle)} — tap a ${aisleTypeOf(r.aisle.location_type).section.toLowerCase()} / ${aisleTypeOf(r.aisle.location_type).shelf.toLowerCase()}, or Save.` })
+    else if (sec && !s.sticky) {
+      // A shelf-edge section label with no product waiting: floor staff are working that section — keep it for every scan.
+      setSticky(true); st.current = { ...st.current, sticky: true }
+      setNote({ kind: 'ok', text: `Working in ${aisleLabel(r.aisle)} · ${sectionText(sec)} — now scan products; each one saves here (tap a shelf first if you like).` })
+    }
+    else setNote({ kind: 'ok', text: s.sticky ? `Sticky ${aisleLabel(r.aisle)}${sec ? ` · ${sectionText(sec)}` : ''} — now scan products.` : `${aisleLabel(r.aisle)} — scan a product first, then its aisle.` })
   }
 
   async function handleProduct(code) {

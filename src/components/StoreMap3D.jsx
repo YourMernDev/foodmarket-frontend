@@ -114,7 +114,7 @@ function buildGlassDoorRun(grp, { x0, doors, doorWidth, doorHeight, yBase, depth
 // metal look (one instanced mesh for all the steel) and coloured product on the shelves.
 const GONDOLA_METAL = { backing: '#dfe3e8', shelf: '#eef0f2', lip: '#a3a9b1', kick: '#c9ced5', post: '#7b828c', bracket: '#7b828c' }
 function buildGondola(grp, item, d, h, rand) {
-  const parts = gondolaParts({ x0: item.x0, x1: item.x1, depth: d, height: h }, { rand })
+  const parts = gondolaParts({ id: item.id, x0: item.x0, x1: item.x1, depth: d, height: h }, { rand })
   const metal = [], products = []
   for (const p of parts) {
     if (p.role === 'product') products.push({ ...p, color: PRODUCT_COLORS[Math.floor(rand() * PRODUCT_COLORS.length)] })

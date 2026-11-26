@@ -13,6 +13,7 @@ import {
   fetchWastageEntries, updateWastageEntryVendor, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
 } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
+import DataTable, { useTableColumns, useTableSort } from './DataTable.jsx'
 import BarcodeScanner from './BarcodeScanner.jsx'
 import { loadPdfLogo, drawPdfLogo } from '../pdfLogo.js'
 import QRCode from 'qrcode'
@@ -2203,6 +2204,135 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
     )
   }, [memos, search])
 
+  const memoDateLabel = memo => memo.memo_date
+    ? new Date(memo.memo_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    : new Date(memo.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' })
+
+  const renderMemoActions = memo => (
+          <MemoActionsMenu
+            disabled={actionLoading === memo.id}
+            items={[
+              {
+                key: 'pdf',
+                label: 'Download PDF',
+                icon: (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                ),
+                onClick: async () => {
+                  setActionLoading(memo.id)
+                  try {
+                    const { photoWarning: warn } = await buildPDF(memo, config, dept, session?.token)
+                    if (warn) alert(`${warn} The PDF still downloaded with the rest of the memo — try again to retry loading that photo.`)
+                  } catch (err) {
+                    console.error('History PDF re-download failed:', err)
+                    alert('The PDF could not be generated. Please try again.')
+                  } finally {
+                    setActionLoading(null)
+                  }
+                },
+              },
+              memo.type === 'customer' && memo.status !== 'void' && {
+                key: 'email',
+                label: memo.customer_email ? `Email to ${memo.customer_email}` : 'Send via email',
+                tone: 'info',
+                icon: (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                  </svg>
+                ),
+                onClick: () => {
+                  if (memo.customer_email) {
+                    handleSendEmail(memo, memo.customer_email)
+                  } else {
+                    setEmailModal(memo)
+                  }
+                },
+              },
+              memo.type === 'vendor' && memo.status === 'pending' && {
+                key: 'received',
+                label: 'Mark Received',
+                tone: 'receive',
+                icon: '✓',
+                onClick: () => handleAction(memo, 'received'),
+              },
+              memo.type === 'customer' && memo.status === 'issued' && {
+                key: 'redeem',
+                label: 'Redeem',
+                tone: 'redeem',
+                icon: '$',
+                onClick: () => setRedeemModal(memo),
+              },
+              memo.status !== 'void' && memo.status !== 'redeemed' && {
+                key: 'void',
+                label: 'Void',
+                tone: 'void',
+                icon: '✕',
+                onClick: () => setConfirmModal({ msg: `Void ${memo.memo_number}?`, onConfirm: () => handleAction(memo, 'void') }),
+              },
+            ].filter(Boolean)}
+          />
+  )
+
+  const historyColumns = useTableColumns('credit-memo-history', [
+    {
+      id: 'memo', label: 'Memo #', locked: true, width: 115, sortValue: m => m.memo_number,
+      render: memo => (
+        <div className="cm-memo-cell">
+          <span className="cm-mono">{memo.memo_number}</span>
+          {memo.type === 'vendor' && canVendor && (
+            emailSummary[String(memo.id)]
+              ? <small className="cm-email-flag sent" title={`Emailed to ${emailSummary[String(memo.id)].to_emails} by ${emailSummary[String(memo.id)].sent_by_name || '—'}`}>
+                  ✓ Emailed {formatUtcDateTime(emailSummary[String(memo.id)].sent_at, false).replace(/, d{4}$/, '')}
+                </small>
+              : <small className="cm-email-flag">Not emailed</small>
+          )}
+        </div>
+      ),
+    },
+    { id: 'type', label: 'Type', width: 100, nowrap: true, sortValue: m => m.type, render: memo => <span className={`cm-type-badge ${memo.type}`}>{memo.type === 'vendor' ? 'Vendor' : 'Customer'}</span> },
+    { id: 'party', label: 'Party', sortValue: m => (m.vendor_name || m.customer_name || '').toLowerCase(), render: memo => <span className="cm-party">{memo.vendor_name || memo.customer_name || '—'}</span> },
+    { id: 'reason', label: 'Reason', width: 130, sortValue: m => m.reason || '', render: memo => memo.reason || '—' },
+    {
+      id: 'total', label: 'Total', align: 'right', width: 95, sortValue: m => parseFloat(m.total || 0),
+      render: memo => (
+        <>
+          <strong>${parseFloat(memo.total || 0).toFixed(2)}</strong>
+          {memo.type === 'customer' && memo.remaining_balance != null && parseFloat(memo.remaining_balance) < parseFloat(memo.total) && (
+            <small className="cm-bal-note">Bal: ${parseFloat(memo.remaining_balance).toFixed(2)}</small>
+          )}
+        </>
+      ),
+    },
+    { id: 'issuedBy', label: 'Issued By', width: 105, nowrap: true, sortValue: m => m.issued_by_name || '', render: memo => memo.issued_by_name || '—' },
+    { id: 'date', label: 'Date', width: 105, nowrap: true, sortValue: m => m.memo_date || (m.created_at || '').slice(0, 10), render: memoDateLabel },
+    {
+      id: 'status', label: 'Status', width: 95, sortValue: m => m.status,
+      render: memo => (
+        <span className="cm-status-badge" style={{ background: STATUS_COLOR[memo.status] + '22', color: STATUS_COLOR[memo.status], border: `1px solid ${STATUS_COLOR[memo.status]}44` }}>
+          {STATUS_LABEL[memo.status] || memo.status}
+        </span>
+      ),
+    },
+    {
+      id: 'redeemedBy', label: 'Redeemed By', width: 105, sortValue: m => m.redeemed_by || '',
+      render: memo => memo.redeemed_by ? (
+        <div className="cm-redeemed-cell">
+          <strong>{memo.redeemed_by}</strong>
+          {memo.transaction_total != null && <small style={{ color: 'var(--purple)', fontWeight: 600 }}>Txn: ${parseFloat(memo.transaction_total).toFixed(2)}</small>}
+          {memo.redemption_note && <small style={{ opacity: 0.7 }}>{memo.redemption_note}</small>}
+        </div>
+      ) : '—',
+    },
+    { id: 'actions', label: 'Actions', locked: true, width: 105, render: renderMemoActions },
+  ])
+  const historySort = useTableSort(filtered, historyColumns.columns)
+  const historyTotal = filtered.reduce((t, m) => t + (m.status === 'void' ? 0 : parseFloat(m.total || 0)), 0)
+
   if (cashierMode) {
     return (
       <div>
@@ -2327,6 +2457,7 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
               <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
             </svg>
           </button>
+          {!cashierMode && historyColumns.menu}
         </div>
       </div>
 
@@ -2340,148 +2471,19 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
       )}
 
       {!loading && filtered.length > 0 && (
-        <div className="cm-history-table">
-          <div className="cm-history-head cm-history-grid">
-            <div>Memo #</div>
-            <div>Type</div>
-            <div>Party</div>
-            <div>Reason</div>
-            <div>Total</div>
-            <div>Issued By</div>
-            <div>Date</div>
-            <div>Status</div>
-            <div>Redeemed By</div>
-            <div>Actions</div>
-          </div>
-
-          {filtered.map(memo => (
-            <div key={memo.id} className="cm-history-row cm-history-grid">
-              <div className="cm-mono">
-                {memo.memo_number}
-                {memo.type === 'vendor' && canVendor && (
-                  emailSummary[String(memo.id)]
-                    ? <small className="cm-email-flag sent" title={`Emailed to ${emailSummary[String(memo.id)].to_emails} by ${emailSummary[String(memo.id)].sent_by_name || '—'}`}>
-                        ✓ Emailed {formatUtcDateTime(emailSummary[String(memo.id)].sent_at, false).replace(/, \d{4}$/, '')}
-                      </small>
-                    : <small className="cm-email-flag">Not emailed</small>
-                )}
-              </div>
-
-              <div>
-                <span className={`cm-type-badge ${memo.type}`}>{memo.type === 'vendor' ? 'Vendor' : 'Customer'}</span>
-              </div>
-
-              <div className="cm-party">{memo.vendor_name || memo.customer_name || '—'}</div>
-
-              <div className="cm-reason-cell">{memo.reason || '—'}</div>
-
-              <div className="cm-total-cell">
-                ${parseFloat(memo.total || 0).toFixed(2)}
-                {memo.type === 'customer' && memo.remaining_balance != null && parseFloat(memo.remaining_balance) < parseFloat(memo.total) && (
-                  <small style={{ display: 'block', color: 'var(--purple)', fontWeight: 600 }}>
-                    Bal: ${parseFloat(memo.remaining_balance).toFixed(2)}
-                  </small>
-                )}
-              </div>
-
-              <div className="cm-by-cell">{memo.issued_by_name || '—'}</div>
-
-              <div className="cm-date-cell">
-                {memo.memo_date
-                  ? new Date(memo.memo_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-                  : new Date(memo.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' })
-                }
-              </div>
-
-              <div>
-                <span className="cm-status-badge" style={{ background: STATUS_COLOR[memo.status] + '22', color: STATUS_COLOR[memo.status], border: `1px solid ${STATUS_COLOR[memo.status]}44` }}>
-                  {STATUS_LABEL[memo.status] || memo.status}
-                </span>
-              </div>
-
-              <div className="cm-redeemed-cell">
-                {memo.redeemed_by ? (
-                  <>
-                    <strong>{memo.redeemed_by}</strong>
-                    {memo.transaction_total != null && (
-                      <small style={{ color: 'var(--purple)', fontWeight: 600 }}>Txn: ${parseFloat(memo.transaction_total).toFixed(2)}</small>
-                    )}
-                    {memo.redemption_note && <small style={{ opacity: 0.7 }}>{memo.redemption_note}</small>}
-                  </>
-                ) : '—'}
-              </div>
-
-              <div className="cm-actions">
-                <MemoActionsMenu
-                  disabled={actionLoading === memo.id}
-                  items={[
-                    {
-                      key: 'pdf',
-                      label: 'Download PDF',
-                      icon: (
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                          <polyline points="7 10 12 15 17 10" />
-                          <line x1="12" y1="15" x2="12" y2="3" />
-                        </svg>
-                      ),
-                      onClick: async () => {
-                        setActionLoading(memo.id)
-                        try {
-                          const { photoWarning: warn } = await buildPDF(memo, config, dept, session?.token)
-                          if (warn) alert(`${warn} The PDF still downloaded with the rest of the memo — try again to retry loading that photo.`)
-                        } catch (err) {
-                          console.error('History PDF re-download failed:', err)
-                          alert('The PDF could not be generated. Please try again.')
-                        } finally {
-                          setActionLoading(null)
-                        }
-                      },
-                    },
-                    memo.type === 'customer' && memo.status !== 'void' && {
-                      key: 'email',
-                      label: memo.customer_email ? `Email to ${memo.customer_email}` : 'Send via email',
-                      tone: 'info',
-                      icon: (
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <rect x="2" y="4" width="20" height="16" rx="2" />
-                          <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                        </svg>
-                      ),
-                      onClick: () => {
-                        if (memo.customer_email) {
-                          handleSendEmail(memo, memo.customer_email)
-                        } else {
-                          setEmailModal(memo)
-                        }
-                      },
-                    },
-                    memo.type === 'vendor' && memo.status === 'pending' && {
-                      key: 'received',
-                      label: 'Mark Received',
-                      tone: 'receive',
-                      icon: '✓',
-                      onClick: () => handleAction(memo, 'received'),
-                    },
-                    memo.type === 'customer' && memo.status === 'issued' && {
-                      key: 'redeem',
-                      label: 'Redeem',
-                      tone: 'redeem',
-                      icon: '$',
-                      onClick: () => setRedeemModal(memo),
-                    },
-                    memo.status !== 'void' && memo.status !== 'redeemed' && {
-                      key: 'void',
-                      label: 'Void',
-                      tone: 'void',
-                      icon: '✕',
-                      onClick: () => setConfirmModal({ msg: `Void ${memo.memo_number}?`, onConfirm: () => handleAction(memo, 'void') }),
-                    },
-                  ].filter(Boolean)}
-                />
-              </div>
-            </div>
-          ))}
+        <div className="cm-history-list">
+          <DataTable
+            columns={historyColumns.columns}
+            rows={historySort.rows}
+            sort={historySort.sort}
+            onSort={historySort.toggle}
+            rowKey="id"
+            minWidth={1130}
+            className="orv-fixed"
+            rowClassName={m => m.status === 'void' ? 'is-inactive' : ''}
+            totals={{ total: <strong>${historyTotal.toFixed(2)}</strong> }}
+            totalsLabel={`Total · ${filtered.length} memo${filtered.length === 1 ? '' : 's'}${filtered.some(m => m.status === 'void') ? ' (void not counted)' : ''}`}
+          />
         </div>
       )}
 
@@ -4181,10 +4183,58 @@ function BulkVoucherForm({ config, dept, session, onSaved }) {
 
 // ─── Redeem Voucher Modal ───────────────────────────────────────────────────────
 
-function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, submitting }) {
+// Why a voucher can't be redeemed, in words a cashier can repeat to the customer. null = eligible.
+// Status is already the effective one from the API (active + past expiration → 'expired').
+function voucherBlockReason(v, remaining) {
+  const fmt = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  switch (v.status) {
+    case 'active':
+      if (remaining !== null && remaining <= 0.004) return 'no balance left on this voucher'
+      return null
+    case 'expired': return v.expiration_date ? `expired on ${fmt(v.expiration_date)}` : 'expired'
+    case 'redeemed': return 'already fully used'
+    case 'void': return 'this voucher was voided'
+    case 'suspended': return 'suspended by a manager'
+    case 'permanent_deleted': return 'this voucher was deleted'
+    default: return `status is ${VOUCHER_STATUS_LABEL[v.status] || v.status}`
+  }
+}
+
+// Turns the /redeem reply into what the cashier sees. done = the form can close.
+function interpretRedeemResult(result, voucherNumber) {
+  if (result.ok) {
+    return {
+      done: true,
+      message: result.already_recorded
+        ? `Voucher ${voucherNumber} was already recorded from your first try. It was not recorded twice.`
+        : `Voucher ${voucherNumber} redeemed successfully.`,
+    }
+  }
+  if (result.networkError) {
+    return { done: false, error: 'Connection problem: we could not confirm whether this saved. Press Redeem again. It will not be recorded twice.' }
+  }
+  if (result.code === 'receipt_used_other_voucher') {
+    return { done: false, error: result.error, sharedMatches: result.matches || [] }
+  }
+  return { done: false, error: result.error || 'Could not redeem voucher.' }
+}
+
+function newRedeemRequestKey() {
+  try { if (crypto?.randomUUID) return crypto.randomUUID() } catch { /* older browser */ }
+  return `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, submitting, serverError, sharedMatches, onReceiptEdited }) {
   const hasFixedAmount = voucher.original_amount !== null && voucher.original_amount !== undefined
   const remaining = hasFixedAmount ? parseFloat(voucher.remaining_balance ?? voucher.original_amount) : null
   const isSingleUse = voucher.redemption_mode === 'single_use'
+  // One key for this whole form: pressing Redeem again after a dropped connection re-sends the
+  // same key, so the server reports the first result instead of recording a second redemption.
+  const requestKey = useRef(newRedeemRequestKey())
+  const [checks, setChecks] = useState({ number: false, recipient: false, account: false })
+  const needsAccount = !!voucher.pos_account_name
+  const checksDone = checks.number && checks.recipient && (!needsAccount || checks.account)
+  const [confirmShared, setConfirmShared] = useState(false)
   const [posReceipt, setPosReceipt] = useState('')
   const [amount, setAmount] = useState(hasFixedAmount ? String(remaining) : '')
   const [transactionTotal, setTransactionTotal] = useState('')
@@ -4232,7 +4282,17 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
 
           <div className="form-group" style={{ marginTop: 12 }}>
             <label className="form-label">POS Receipt / Transaction # <span style={{ color: 'var(--danger)' }}>*</span></label>
-            <input className="form-input" value={posReceipt} onChange={e => setPosReceipt(e.target.value)} placeholder="e.g. 000482" autoFocus />
+            <input className="form-input" value={posReceipt} onChange={e => { setPosReceipt(e.target.value); setConfirmShared(false); onReceiptEdited?.() }} placeholder="e.g. 000482" autoFocus />
+          </div>
+
+          <div className="cm-redeem-checks">
+            <div className="cm-redeem-checks-title">Check the paper voucher before redeeming</div>
+            <label><input type="checkbox" checked={checks.number} onChange={e => setChecks(c => ({ ...c, number: e.target.checked }))} /> <span>Voucher # on the paper is <strong>{voucher.voucher_number}</strong></span></label>
+            <label><input type="checkbox" checked={checks.recipient} onChange={e => setChecks(c => ({ ...c, recipient: e.target.checked }))} /> <span>Recipient / organization match ({voucher.recipient_name || 'no name'}{voucher.organization_name ? ` · ${voucher.organization_name}` : ''})</span></label>
+            {needsAccount && (
+              <label><input type="checkbox" checked={checks.account} onChange={e => setChecks(c => ({ ...c, account: e.target.checked }))} /> <span>The POS sale was charged to <strong>{voucher.pos_account_name}</strong> with IFM Voucher</span></label>
+            )}
+            <div className="form-label-hint">If anything doesn't match, stop and call a manager.</div>
           </div>
 
           <div className="form-group" style={{ marginTop: 12 }}>
@@ -4278,6 +4338,25 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
             <label className="form-label">Receipt Photo (optional) <span className="form-label-hint">JPG, PNG, or WEBP — up to 5MB</span></label>
             <input className="cm-file-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setReceipt(e.target.files?.[0] || null)} />
           </div>
+
+          {serverError && <div className="form-error cm-redeem-error">{serverError}</div>}
+          {sharedMatches?.length > 0 && (
+            <div className="cm-pending-warn cm-voucher-warn" style={{ marginTop: 12 }}>
+              <div>
+                <strong>That receipt is already used:</strong>
+                <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                  {sharedMatches.map((m, i) => (
+                    <li key={i}>Voucher {m.voucher_number} · ${parseFloat(m.amount).toFixed(2)} · {m.cashier_name} · {new Date(String(m.created_at).replace(' ', 'T') + 'Z').toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</li>
+                  ))}
+                </ul>
+                <div style={{ marginTop: 6 }}>Only continue if this one POS sale really was paid with more than one voucher. Otherwise check the receipt # and fix it.</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontWeight: 700, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={confirmShared} onChange={e => setConfirmShared(e.target.checked)} />
+                  Yes, one sale used both vouchers
+                </label>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="cm-modal-footer">
@@ -4286,8 +4365,8 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
             type="button"
             className="btn btn-primary"
             style={{ background: '#059669', borderColor: '#059669' }}
-            disabled={submitting || !posReceipt.trim() || amountNum <= 0 || exceedsBalance || (isPartialForfeit && !confirmForfeit)}
-            onClick={() => onConfirm({ pos_receipt_number: posReceipt.trim(), amount: amountNum, transaction_total: transactionTotal || undefined, note: note.trim(), receipt })}
+            disabled={submitting || !checksDone || !posReceipt.trim() || amountNum <= 0 || exceedsBalance || (isPartialForfeit && !confirmForfeit) || (sharedMatches?.length > 0 && !confirmShared)}
+            onClick={() => onConfirm({ pos_receipt_number: posReceipt.trim(), amount: amountNum, transaction_total: transactionTotal || undefined, note: note.trim(), receipt, request_key: requestKey.current, allow_shared_receipt: sharedMatches?.length > 0 && confirmShared })}
           >
             {submitting ? 'Redeeming...' : `Redeem $${amountNum ? amountNum.toFixed(2) : '0.00'}`}
           </button>
@@ -4315,6 +4394,8 @@ function VoucherVerifyRedeem({ session, access }) {
   const [vouchers, setVouchers] = useState([])
   const [loading, setLoading] = useState(false)
   const [redeemTarget, setRedeemTarget] = useState(null)
+  const [redeemError, setRedeemError] = useState('')
+  const [redeemShared, setRedeemShared] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [message, setMessage] = useState('')
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -4336,17 +4417,18 @@ function VoucherVerifyRedeem({ session, access }) {
 
   async function handleConfirmRedeem(formValues) {
     setSubmitting(true)
-    const result = await redeemVoucher(session?.token, redeemTarget.id, formValues)
+    const outcome = interpretRedeemResult(await redeemVoucher(session?.token, redeemTarget.id, formValues), redeemTarget.voucher_number)
     setSubmitting(false)
-    if (result.ok) {
-      setMessage(`Voucher ${redeemTarget.voucher_number} redeemed successfully.`)
-      setRedeemTarget(null)
+    if (outcome.done) {
+      setMessage(outcome.message)
+      closeRedeem()
       setSearch('')
       setVouchers([])
     } else {
-      setMessage(result.error || 'Could not redeem voucher.')
+      setRedeemError(outcome.error); setRedeemShared(outcome.sharedMatches || null)
     }
   }
+  function closeRedeem() { setRedeemTarget(null); setRedeemError(''); setRedeemShared(null) }
 
   // Handles input from any scan source: a handheld/USB barcode scanner
   // (keyboard-wedge, raw text), the camera reading the voucher's QR code
@@ -4423,12 +4505,12 @@ function VoucherVerifyRedeem({ session, access }) {
       {vouchers.map(v => {
         const hasFixedAmount = v.original_amount !== null && v.original_amount !== undefined
         const remaining = hasFixedAmount ? parseFloat(v.remaining_balance ?? v.original_amount) : null
-        const canRedeemThis = canRedeem && v.status === 'active'
+        const blockReason = voucherBlockReason(v, remaining)
+        const canRedeemThis = canRedeem && !blockReason
         return (
-          <div key={v.id} className="cm-verify-card" style={{ marginTop: 16 }}>
-            <div className="cm-verify-row">
-              <span>Status</span>
-              <strong style={{ color: '#059669' }}>✓ Verified</strong>
+          <div key={v.id} className={`cm-verify-card ${blockReason ? 'is-blocked' : ''}`} style={{ marginTop: 16 }}>
+            <div className={`cm-verify-verdict ${blockReason ? 'no' : 'yes'}`}>
+              {blockReason ? <>✕ Not eligible: {blockReason}</> : <>✓ Eligible: found in the IFM App and can be redeemed</>}
             </div>
             <div className="cm-verify-row"><span>Voucher #</span><strong>{v.voucher_number}</strong></div>
             <div className="cm-verify-row"><span>Recipient Name</span><strong>{v.recipient_name || 'Not Provided'}</strong></div>
@@ -4460,8 +4542,8 @@ function VoucherVerifyRedeem({ session, access }) {
                 Redeem in IFM App
               </button>
             )}
-            {!canRedeemThis && v.status !== 'active' && (
-              <div className="cm-balance-hint" style={{ marginTop: 12 }}>This voucher cannot be redeemed (status: {VOUCHER_STATUS_LABEL[v.status] || v.status}).</div>
+            {blockReason && (
+              <div className="cm-balance-hint" style={{ marginTop: 12 }}>Do not apply IFM Voucher in the POS for this voucher. Call a manager if the customer disagrees.</div>
             )}
           </div>
         )
@@ -4476,8 +4558,11 @@ function VoucherVerifyRedeem({ session, access }) {
           voucher={redeemTarget}
           cashierDisplayName={session?.employee?.displayName || ''}
           submitting={submitting}
+          serverError={redeemError}
+          sharedMatches={redeemShared}
+          onReceiptEdited={() => { setRedeemShared(null); setRedeemError('') }}
           onConfirm={handleConfirmRedeem}
-          onCancel={() => setRedeemTarget(null)}
+          onCancel={closeRedeem}
         />
       )}
     </div>
@@ -4631,6 +4716,8 @@ function VoucherHistory({ config, session, access }) {
   const [actionLoading, setActionLoading] = useState(null)
   const [detailsId, setDetailsId] = useState(null)
   const [redeemTarget, setRedeemTarget] = useState(null)
+  const [redeemError, setRedeemError] = useState('')
+  const [redeemShared, setRedeemShared] = useState(null)
   const [confirmModal, setConfirmModal] = useState(null)
   const [voidTarget, setVoidTarget] = useState(null)
   const [voidReason, setVoidReason] = useState('')
@@ -4800,11 +4887,16 @@ function VoucherHistory({ config, session, access }) {
 
   async function handleRedeemConfirm(formValues) {
     setActionLoading(redeemTarget.id)
-    await redeemVoucher(session?.token, redeemTarget.id, formValues)
+    const outcome = interpretRedeemResult(await redeemVoucher(session?.token, redeemTarget.id, formValues), redeemTarget.voucher_number)
     setActionLoading(null)
-    setRedeemTarget(null)
-    load()
+    if (outcome.done) {
+      setRedeemTarget(null); setRedeemError(''); setRedeemShared(null)
+      load()
+    } else {
+      setRedeemError(outcome.error); setRedeemShared(outcome.sharedMatches || null)
+    }
   }
+  function closeRedeem() { setRedeemTarget(null); setRedeemError(''); setRedeemShared(null) }
 
   async function handleVoucherPdf(voucher) {
     setActionLoading(voucher.id)
@@ -4943,8 +5035,11 @@ function VoucherHistory({ config, session, access }) {
           voucher={redeemTarget}
           cashierDisplayName={session?.employee?.displayName || ''}
           submitting={actionLoading === redeemTarget.id}
+          serverError={redeemError}
+          sharedMatches={redeemShared}
+          onReceiptEdited={() => { setRedeemShared(null); setRedeemError('') }}
           onConfirm={handleRedeemConfirm}
-          onCancel={() => setRedeemTarget(null)}
+          onCancel={closeRedeem}
         />
       )}
 

@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react'
-import { fetchAisles, saveAisle, deleteAisle } from '../api.js'
-import { AISLE_TYPES, aisleTypeOf, normalizeAisleCode, printAisleLabels } from '../aisles.js'
+import { useEffect, useMemo, useState } from 'react'
+import { fetchAisles, saveAisle, deleteAisle, fetchStoreMap } from '../api.js'
+import { AISLE_TYPES, aisleTypeOf, normalizeAisleCode, printAisleLabels, printSectionStrips } from '../aisles.js'
+import { sanitizeFullMapDocument } from '../storeLocations.js'
+import LocationLabelPrint from './LocationLabelPrint.jsx'
+import { mapFixtureOptions, walkwayBetween, suggestWalkways, sideSections, isAreaCode, areaGeometry, suggestAreas, numberSections } from '../aisleMap.js'
 
 // Inventory → Aisles: the fixed list of store aisles and warehouse racks.
 // Product Locations can only pick (or scan) one of these — nobody types a
 // location freely. Each aisle defines its own sections/bays and shelf count.
 
-const EMPTY = { location_type: 'STORE', code: '', name: '', sections: '', shelf_count: 0, sort_order: 0 }
+const EMPTY = { location_type: 'STORE', code: '', name: '', sections: '', shelf_count: 0, sort_order: 0, map_a: '', map_b: '', per_side: 10 }
 
 export default function InventoryAisles({ session, canManage }) {
   const token = session?.token
@@ -17,6 +20,8 @@ export default function InventoryAisles({ session, canManage }) {
   const [saving, setSaving] = useState(false)
   const [picked, setPicked] = useState(() => new Set())
   const [showRetired, setShowRetired] = useState(false)
+  const [storeMap, setStoreMap] = useState(null) // the Store Map layout, to link aisles to its shelves
+  const [labelFor, setLabelFor] = useState(null) // aisles being printed on the Zebra label printer
 
   useEffect(() => {
     let alive = true
@@ -26,8 +31,11 @@ export default function InventoryAisles({ session, canManage }) {
       if (res.ok) setAisles(res.aisles || [])
       else setError(res.error || 'Could not load aisles')
     })
+    fetchStoreMap(token).then(r => { if (alive && r.ok && r.map) setStoreMap(sanitizeFullMapDocument(r.map)) })
     return () => { alive = false }
   }, [token])
+  const fixtures = useMemo(() => (storeMap ? mapFixtureOptions(storeMap) : []), [storeMap])
+  const fixtureName = id => fixtures.find(x => x.id === id)?.name || id
 
   function startAdd(type) {
     setError('')
@@ -37,7 +45,8 @@ export default function InventoryAisles({ session, canManage }) {
 
   function startEdit(a) {
     setError('')
-    setForm({ id: a.id, location_type: a.location_type, code: a.code, name: a.name || '', sections: a.sections.join(', '), shelf_count: a.shelf_count, sort_order: a.sort_order })
+    const perSide = isAreaCode(a.code) ? (a.sections.length || 1) : (a.sections.filter(x => /^L\d+$/i.test(x)).length || 10)
+    setForm({ id: a.id, location_type: a.location_type, code: a.code, name: a.name || '', sections: a.sections.join(', '), shelf_count: a.shelf_count, sort_order: a.sort_order, map_a: a.map_left || '', map_b: a.map_right || '', per_side: perSide })
   }
 
   async function submit(e) {
@@ -46,8 +55,15 @@ export default function InventoryAisles({ session, canManage }) {
     if (!normalizeAisleCode(form.code)) { setError('Enter a code, e.g. A01'); return }
     setSaving(true)
     setError('')
+    // Left / Right are worked out from the map: walking in from the end nearest the registers.
+    const area = isAreaCode(form.code)
+    const walk = !area && form.location_type === 'STORE' && storeMap && (form.map_a || form.map_b) ? walkwayBetween(storeMap, form.map_a || null, form.map_b || null) : null
+    const { map_a, map_b, per_side, ...rest } = form // eslint-disable-line no-unused-vars
     const res = await saveAisle(token, {
-      ...form,
+      ...rest,
+      // A lettered area keeps the fixtures as picked; a walkway stores them as Left / Right.
+      map_left: form.location_type !== 'STORE' ? '' : area ? form.map_a || form.map_b || '' : walk ? walk.leftId || '' : '',
+      map_right: form.location_type !== 'STORE' ? '' : area ? (form.map_a && form.map_b ? form.map_b : '') : walk ? walk.rightId || '' : '',
       code: normalizeAisleCode(form.code),
       sections: form.sections.split(',').map(s => s.trim()).filter(Boolean),
       shelf_count: Number(form.shelf_count) || 0,
@@ -79,6 +95,37 @@ export default function InventoryAisles({ session, canManage }) {
     setPicked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
   }
 
+  // Creates what the map suggests and isn't set up yet: numbered walkways (aisles) and lettered areas
+  // (wall runs, freezers, counters), each after a confirm list. Anything can be edited or deleted afterwards.
+  async function suggestFromMap() {
+    if (!storeMap) return
+    const store = aisles.filter(a => a.location_type === 'STORE')
+    const linked = new Set(store.map(a => [a.map_left, a.map_right].filter(Boolean).sort().join('|')))
+    const fresh = suggestWalkways(storeMap).filter(w => !linked.has([w.leftId, w.rightId].filter(Boolean).sort().join('|')))
+    const areas = suggestAreas(storeMap, store, fresh)
+    if (!fresh.length && !areas.length) { setError('Everything the map suggests is already set up.'); return }
+    let next = Math.max(0, ...store.map(a => Number(a.code)).filter(Number.isFinite)) + 1
+    const plan = fresh.map(w => ({ w, code: String(next++) }))
+    const lines = [
+      ...(plan.length ? ['AISLES (walkways):', ...plan.map(p => `  Aisle ${p.code}: Left = ${fixtureName(p.w.leftId)}, Right = ${fixtureName(p.w.rightId)} (${p.w.sections} sections a side)`)] : []),
+      ...(areas.length ? ['', 'AREAS (wall runs, freezers, counters):', ...areas.map(a => `  ${a.code} = ${a.name} (${a.sections} section${a.sections === 1 ? '' : 's'})`)] : []),
+    ]
+    if (!window.confirm(`Add these from the store map?\n\n${lines.join('\n')}\n\nSection 1 is the end nearest the registers. You can rename, change or delete any of them afterwards.`)) return
+    setSaving(true); setError('')
+    let latest = null
+    const jobs = [
+      ...plan.map(p => ({ label: `aisle ${p.code}`, body: { location_type: 'STORE', code: p.code, name: `Aisle ${p.code}`, sections: sideSections(p.w.sections), shelf_count: 5, sort_order: Number(p.code), map_left: p.w.leftId || '', map_right: p.w.rightId || '' } })),
+      ...areas.map((a, i) => ({ label: `area ${a.code}`, body: { location_type: 'STORE', code: a.code, name: a.name, sections: numberSections(a.sections), shelf_count: 5, sort_order: 100 + i, map_left: a.ids[0] || '', map_right: a.ids[1] || '' } })),
+    ]
+    for (const j of jobs) {
+      const res = await saveAisle(token, j.body)
+      if (!res.ok) { setError(res.error || `Could not add ${j.label}`); break }
+      latest = res.aisles
+    }
+    setSaving(false)
+    if (latest) setAisles(latest)
+  }
+
   const visible = aisles.filter(a => showRetired || a.active)
   const toPrint = aisles.filter(a => a.active && picked.has(a.id))
 
@@ -97,12 +144,47 @@ export default function InventoryAisles({ session, canManage }) {
           </label>
           <label className="inv-field">
             <span>Code (on the barcode)</span>
-            <input className="inv-input inv-aisle-code-input" value={form.code} maxLength={30} placeholder={form.location_type === 'STORE' ? 'A01' : 'W-R1'} onChange={e => set('code', e.target.value.toUpperCase())} autoFocus />
+            <input className="inv-input inv-aisle-code-input" value={form.code} maxLength={30} placeholder={form.location_type === 'STORE' ? '4 (aisle) or D (area)' : 'W-R1'} onChange={e => set('code', e.target.value.toUpperCase())} autoFocus />
           </label>
           <label className="inv-field inv-loc-notes">
             <span>Name (optional)</span>
             <input className="inv-input" value={form.name} maxLength={100} placeholder={form.location_type === 'STORE' ? 'Grocery aisle 1' : 'Frozen warehouse rack 1'} onChange={e => set('name', e.target.value)} />
           </label>
+          {form.location_type === 'STORE' && fixtures.length > 0 && (() => {
+            const area = isAreaCode(form.code)
+            const walk = !area && storeMap && (form.map_a || form.map_b) ? walkwayBetween(storeMap, form.map_a || null, form.map_b || null) : null
+            const geo = area && storeMap && (form.map_a || form.map_b) ? areaGeometry(storeMap, { map_left: form.map_a || form.map_b, map_right: form.map_a && form.map_b ? form.map_b : null }) : null
+            return (
+              <div className="inv-field inv-loc-notes inv-aisle-mapbox">
+                <span>{area ? 'On the store map: the shelves in this area (up to two)' : 'On the store map: the shelves on each side of this walkway'}</span>
+                <div className="inv-aisle-mappick">
+                  <select className="inv-input" value={form.map_a} onChange={e => set('map_a', e.target.value)}>
+                    <option value="">none</option>
+                    {fixtures.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                  </select>
+                  <span className="inv-aisle-and">and</span>
+                  <select className="inv-input" value={form.map_b} onChange={e => set('map_b', e.target.value)}>
+                    <option value="">none (one side only)</option>
+                    {fixtures.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                  </select>
+                </div>
+                {geo && <small className="inv-aisle-mapinfo">Lettered area · Section 1 is the end nearest the registers · about {geo.sections} section{geo.sections === 1 ? '' : 's'} (4 ft)</small>}
+                {walk && <small className="inv-aisle-mapinfo">Walking in from the register end: <b>Left</b> = {walk.leftId ? fixtureName(walk.leftId) : 'nothing'} · <b>Right</b> = {walk.rightId ? fixtureName(walk.rightId) : 'nothing'} · about {walk.sections} sections (4 ft) a side</small>}
+              </div>
+            )
+          })()}
+          {form.location_type === 'STORE' && (
+            <div className="inv-field inv-loc-notes">
+              <span>{isAreaCode(form.code) ? 'Area sections' : 'Left / Right sections'}</span>
+              <div className="inv-aisle-mappick">
+                <input className="inv-input" type="number" min={1} max={40} value={form.per_side} onChange={e => set('per_side', e.target.value)} style={{ maxWidth: 90 }} />
+                <span className="inv-aisle-and">{isAreaCode(form.code) ? 'sections' : 'sections a side'}</span>
+                {isAreaCode(form.code)
+                  ? <button type="button" className="inv-btn" onClick={() => set('sections', numberSections(Math.min(40, Math.max(1, Number(form.per_side) || 1))).join(', '))}>Fill 1, 2, 3…</button>
+                  : <button type="button" className="inv-btn" onClick={() => set('sections', sideSections(Math.min(20, Math.max(1, Number(form.per_side) || 1))).join(', '))}>Fill L1… / R1…</button>}
+              </div>
+            </div>
+          )}
           <label className="inv-field inv-loc-notes">
             <span>{t.section}s (comma separated, optional)</span>
             <input className="inv-input" value={form.sections} placeholder={form.location_type === 'STORE' ? 'Left, Right, Endcap' : '1, 2, 3, 4'} onChange={e => set('sections', e.target.value)} />
@@ -140,8 +222,10 @@ export default function InventoryAisles({ session, canManage }) {
           <label className="inv-loc-check" style={{ marginRight: 0 }}>
             <input type="checkbox" checked={showRetired} onChange={e => setShowRetired(e.target.checked)} /> Show retired
           </label>
+          {canManage && storeMap && <button type="button" className="inv-btn" disabled={saving} onClick={suggestFromMap}>🗺 Suggest aisles &amp; areas from the map</button>}
+          <button type="button" className="inv-btn" disabled={!toPrint.length} title="Aisle + section labels for the ticked aisles on the Zebra label printer" onClick={() => setLabelFor(toPrint)}>🏷 Label printer{toPrint.length ? ` (${toPrint.length})` : ''}</button>
           <button type="button" className="inv-btn" disabled={!toPrint.length} onClick={() => printAisleLabels(toPrint)}>
-            🖨 Print labels{toPrint.length ? ` (${toPrint.length})` : ''}
+            🖨 Paper labels{toPrint.length ? ` (${toPrint.length})` : ''}
           </button>
         </span>
       </div>
@@ -178,6 +262,8 @@ export default function InventoryAisles({ session, canManage }) {
                       <span className="inv-vendor-name">{a.name || ''}</span>
                       {canManage && (
                         <span className="inv-loc-actions">
+                          {a.active && <button type="button" className="inv-btn" title="Aisle + section labels on the Zebra label printer" onClick={() => setLabelFor([a])}>🏷 Labels</button>}
+                          {a.active && a.sections.length > 0 && <button type="button" className="inv-btn" title="Print one barcode strip per section on regular paper (8 per page)" onClick={() => printSectionStrips(a)}>Paper strips</button>}
                           <button type="button" className="inv-btn" onClick={() => startEdit(a)}>Edit</button>
                           {a.active
                             ? <button type="button" className="inv-btn" onClick={() => setActive(a, 0)}>Retire</button>
@@ -186,9 +272,14 @@ export default function InventoryAisles({ session, canManage }) {
                         </span>
                       )}
                     </div>
+                    {(a.map_left || a.map_right) && (
+                      <div className="inv-loc-line inv-aisle-mapline">{isAreaCode(a.code)
+                        ? <>🗺 Area: {[a.map_left, a.map_right].filter(Boolean).map(fixtureName).join(' + ')}</>
+                        : <>🗺 Left: {a.map_left ? fixtureName(a.map_left) : 'nothing'} · Right: {a.map_right ? fixtureName(a.map_right) : 'nothing'}</>}</div>
+                    )}
                     <div className="inv-loc-line muted">
                       {[
-                        a.sections.length ? `${t.section}s: ${a.sections.join(', ')}` : `No ${t.section.toLowerCase()}s`,
+                        a.sections.length ? `${t.section}s: ${a.sections.length > 6 && a.sections.every(x => /^[LR]\d+$/i.test(x)) ? `L1–L${a.sections.filter(x => x[0].toUpperCase() === 'L').length} / R1–R${a.sections.filter(x => x[0].toUpperCase() === 'R').length}` : a.sections.length > 4 && a.sections.every((x, i) => x === String(i + 1)) ? `1–${a.sections.length}` : a.sections.join(', ')}` : `No ${t.section.toLowerCase()}s`,
                         a.shelf_count ? `${t.shelf}s 1–${a.shelf_count}` : `No ${t.shelf.toLowerCase()}s`,
                         `${a.used_count} product location${a.used_count === 1 ? '' : 's'}`,
                       ].join(' · ')}
@@ -204,6 +295,7 @@ export default function InventoryAisles({ session, canManage }) {
         </div>
       )}
       {form && renderForm()}
+      {labelFor && <LocationLabelPrint token={token} aisles={labelFor} onClose={() => setLabelFor(null)} />}
     </section>
   )
 }

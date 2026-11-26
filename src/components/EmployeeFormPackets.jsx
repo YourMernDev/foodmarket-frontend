@@ -1,8 +1,142 @@
 import { appPath } from '../frontEnd.js'
 import { useEffect, useState } from 'react'
-import { fetchOnboardingPackets, postOnboardingPacket } from '../api.js'
-import { EMPLOYEE_FORM_TYPES, EMPLOYEE_FORMS_LINK_EXPIRY, employeeFormLabel } from '../employeeForms.js'
+import { fetchOnboardingPackets, postOnboardingPacket, fetchOnboardingReview, fetchOnboardingFile } from '../api.js'
+import { EMPLOYEE_FORM_TYPES, EMPLOYEE_FORMS_LINK_EXPIRY, employeeFormLabel, CUSTOM_QUESTION_TYPES, CUSTOM_QUESTIONS_MAX } from '../employeeForms.js'
 import ConfirmModal from './ConfirmModal.jsx'
+
+const blankQuestion = () => ({ label: '', type: 'text', required: true, options: ['', ''] })
+const packetFormLabel = (p, id) => id === 'custom' && p.customTitle ? `Custom: ${p.customTitle}` : employeeFormLabel(id)
+
+// Manager writes their own questions (sent with the packet as customForm).
+function CustomQuestionsBuilder({ title, setTitle, intro, setIntro, questions, setQuestions }) {
+  const set = (i, patch) => setQuestions(qs => qs.map((q, j) => j === i ? { ...q, ...patch } : q))
+  const move = (i, d) => setQuestions(qs => {
+    const j = i + d
+    if (j < 0 || j >= qs.length) return qs
+    const out = [...qs]
+    ;[out[i], out[j]] = [out[j], out[i]]
+    return out
+  })
+  return (
+    <div className="ef-custom">
+      <div className="ef-custom-head">
+        <strong>Custom questions</strong>
+        <small>Ask anything you still need — e.g. info you would have asked in person if they had come in.</small>
+      </div>
+      <label>
+        Form title
+        <input value={title} maxLength={100} onChange={e => setTitle(e.target.value)} placeholder="A few questions" />
+      </label>
+      <label>
+        Instructions (optional)
+        <textarea rows={2} maxLength={600} value={intro} onChange={e => setIntro(e.target.value)} placeholder="We missed you at orientation — please answer these before Friday." />
+      </label>
+      <ol className="ef-custom-list">
+        {questions.map((q, i) => (
+          <li key={i}>
+            <div className="ef-custom-row">
+              <input className="ef-custom-q" value={q.label} maxLength={300} onChange={e => set(i, { label: e.target.value })} placeholder={`Question ${i + 1}`} aria-label={`Question ${i + 1}`} />
+              <select value={q.type} onChange={e => set(i, { type: e.target.value })} aria-label="Answer type">
+                {CUSTOM_QUESTION_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </div>
+            {(q.type === 'choice' || q.type === 'checkboxes') && (
+              <div className="ef-custom-options">
+                {q.options.map((o, k) => (
+                  <span key={k}>
+                    <input value={o} maxLength={100} placeholder={`Choice ${k + 1}`} onChange={e => set(i, { options: q.options.map((x, m) => m === k ? e.target.value : x) })} />
+                    {q.options.length > 2 && <button type="button" className="ef-admin-linkish" onClick={() => set(i, { options: q.options.filter((_, m) => m !== k) })} aria-label="Remove choice">✕</button>}
+                  </span>
+                ))}
+                {q.options.length < 15 && <button type="button" className="ef-admin-linkish" onClick={() => set(i, { options: [...q.options, ''] })}>+ Add choice</button>}
+              </div>
+            )}
+            <div className="ef-custom-tools">
+              <label className="ef-admin-check"><input type="checkbox" checked={q.required} onChange={e => set(i, { required: e.target.checked })} /> Required</label>
+              <button type="button" className="ef-admin-linkish" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
+              <button type="button" className="ef-admin-linkish" disabled={i === questions.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
+              {questions.length > 1 && <button type="button" className="ef-admin-linkish ef-custom-remove" onClick={() => setQuestions(qs => qs.filter((_, j) => j !== i))}>Remove</button>}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {questions.length < CUSTOM_QUESTIONS_MAX && (
+        <button type="button" className="settings-secondary-btn" onClick={() => setQuestions(qs => [...qs, blankQuestion()])}>+ Add question</button>
+      )}
+    </div>
+  )
+}
+
+function answerText(field, value) {
+  if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return '—'
+  if (field.type === 'checkbox') return value ? 'Yes' : 'No'
+  const opt = v => field.options?.find(o => o.value === v)?.label || v
+  if (Array.isArray(value)) return value.map(opt).join(', ')
+  if (field.type === 'radio' || field.type === 'select') return opt(value)
+  return String(value)
+}
+
+// Read-only view of a signed packet: each form's answers + uploads.
+function PacketAnswers({ token, employeeRowId, packet, onClose }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    fetchOnboardingReview(token, employeeRowId, packet.id).then(res => res.ok ? setData(res) : setError(res.error || 'Could not load the answers'))
+  }, [token, employeeRowId, packet.id])
+
+  async function openFile(f) {
+    const win = window.open('', '_blank')
+    const res = await fetchOnboardingFile(token, employeeRowId, packet.id, f.id)
+    if (!res.ok) { win?.close(); setError(res.error || 'Could not open the file'); return }
+    const url = URL.createObjectURL(res.blob)
+    if (win) win.location.href = url
+    else window.location.href = url
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
+
+  return (
+    <div className="ef-answers">
+      <div className="ef-answers-head">
+        <strong>Answers — signed by "{packet.signedName}" {when(packet.submittedAt)}</strong>
+        <button type="button" className="settings-secondary-btn" onClick={onClose}>Close</button>
+      </div>
+      {error && <div className="emp-docs-error">{error}</div>}
+      {!data && !error && <div className="emp-docs-empty">Loading…</div>}
+      {data && packet.forms.map(fid => {
+        const schema = data.schemas?.[fid]
+        if (!schema) return null
+        const ans = data.answers?.[fid]?.data || {}
+        const files = data.files?.[fid] || {}
+        return (
+          <section key={fid}>
+            <h4>{schema.title}</h4>
+            {schema.sections.map((sec, si) => {
+              const shown = sec.fields.filter(f => f.type !== 'info' && (f.type === 'file' ? files[f.key] : f.key in ans))
+              if (shown.length === 0) return null
+              return (
+            <dl key={si}>
+              {schema.sections.length > 1 && <h5>{sec.title}</h5>}
+              {shown.map(f => (
+                <div key={f.key}>
+                  <dt>{f.label}</dt>
+                  <dd>
+                    {f.type === 'file'
+                      ? (files[f.key] || []).map(x => <button key={x.id} type="button" className="ef-admin-linkish" onClick={() => openFile(x)}>📎 {x.name}</button>)
+                      : f.type === 'repeat'
+                        ? (ans[f.key] || []).map((row, r) => <div key={r}>{f.fields.map(sf => `${sf.label}: ${answerText(sf, row?.[sf.key])}`).join(' · ')}</div>)
+                        : answerText(f, ans[f.key])}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+              )
+            })}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
 
 // Time Clock → Edit Employee → "Employee forms": send the employee a private
 // link to fill in W-4, application, direct deposit… (needs timeClock.onboardingForms).
@@ -47,6 +181,10 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
   const [copied, setCopied] = useState(false)
   const [confirmRevoke, setConfirmRevoke] = useState(null)
   const [openEvents, setOpenEvents] = useState(null)
+  const [customTitle, setCustomTitle] = useState('')
+  const [customIntro, setCustomIntro] = useState('')
+  const [customQuestions, setCustomQuestions] = useState([blankQuestion()])
+  const [viewing, setViewing] = useState(null)
 
   useEffect(() => {
     let cancelled = false
@@ -83,9 +221,20 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
 
   async function create(e) {
     e.preventDefault()
-    setBusy(true)
     setError('')
-    const res = await postOnboardingPacket(token, employeeRowId, 0, '', { forms, email: email.trim(), expiresHours: hours, note, sendEmail })
+    let customForm
+    if (forms.includes('custom')) {
+      const questions = customQuestions.filter(q => q.label.trim()).map(q => ({
+        label: q.label.trim(), type: q.type, required: q.required,
+        options: ['choice', 'checkboxes'].includes(q.type) ? q.options.map(o => o.trim()).filter(Boolean) : [],
+      }))
+      if (questions.length === 0) { setError('Write at least one custom question.'); return }
+      const thin = questions.find(q => ['choice', 'checkboxes'].includes(q.type) && q.options.length < 2)
+      if (thin) { setError(`Give at least two choices for "${thin.label}".`); return }
+      customForm = { title: customTitle.trim(), intro: customIntro.trim(), questions }
+    }
+    setBusy(true)
+    const res = await postOnboardingPacket(token, employeeRowId, 0, '', { forms, email: email.trim(), expiresHours: hours, note, sendEmail, customForm })
     setBusy(false)
     if (!res.ok) { setError(res.error || 'Could not send'); return }
     replacePacket(res.packet)
@@ -93,6 +242,9 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
     setCopied(false)
     setComposing(false)
     setNote('')
+    setCustomTitle('')
+    setCustomIntro('')
+    setCustomQuestions([blankQuestion()])
   }
 
   async function newLink(p) {
@@ -128,7 +280,7 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
       <div className="emp-docs-head">
         <div>
           <strong>Employee forms</strong>
-          <small>Send {employeeName || 'this employee'} a private link for W-4, application, direct deposit… They confirm a code emailed to them before anything opens.</small>
+          <small>Send {employeeName || 'this employee'} a private link for W-4, application, direct deposit… or your own questions. They confirm a code emailed to them before anything opens.</small>
         </div>
         {!composing && <button type="button" className="btn-primary-sm" onClick={() => { setComposing(true); setFreshLink(null) }}>+ Send forms</button>}
       </div>
@@ -156,6 +308,10 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
               </label>
             ))}
           </div>
+          {forms.includes('custom') && (
+            <CustomQuestionsBuilder title={customTitle} setTitle={setCustomTitle} intro={customIntro} setIntro={setCustomIntro}
+              questions={customQuestions} setQuestions={setCustomQuestions} />
+          )}
           <div className="ef-admin-fields">
             <label>
               Employee email (the code goes here)
@@ -196,8 +352,9 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
               <li key={p.id}>
                 <div className="ef-admin-row">
                   <span className={`ef-chip ef-chip-${st.cls}`}>{st.label}</span>
-                  <span className="ef-admin-forms-list">{p.forms.map(employeeFormLabel).join(' · ')}</span>
+                  <span className="ef-admin-forms-list">{p.forms.map(id => packetFormLabel(p, id)).join(' · ')}</span>
                   <span className="ef-admin-actions-inline">
+                    {p.status === 'submitted' && <button type="button" className="settings-secondary-btn" onClick={() => setViewing(viewing === p.id ? null : p.id)}>{viewing === p.id ? 'Hide answers' : 'View answers'}</button>}
                     {open && <button type="button" className="settings-secondary-btn" disabled={busy} onClick={() => newLink(p)}>New link</button>}
                     {open && <button type="button" className="settings-secondary-btn emp-docs-delete" onClick={() => setConfirmRevoke(p)}>Cancel</button>}
                   </span>
@@ -224,6 +381,7 @@ export default function EmployeeFormPackets({ token, employeeRowId, employeeName
                     {p.events.map((ev, i) => <li key={i}>{when(ev.at)} — {EVENT_LABEL[ev.event] || ev.event}{ev.ip && ` · ${ev.ip}`}</li>)}
                   </ul>
                 )}
+                {viewing === p.id && <PacketAnswers token={token} employeeRowId={employeeRowId} packet={p} onClose={() => setViewing(null)} />}
               </li>
             )
           })}

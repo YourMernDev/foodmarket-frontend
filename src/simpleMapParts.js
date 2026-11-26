@@ -61,7 +61,7 @@ export function simpleParts(f) {
   const out = []
   switch (kind) {
     case 'gondola':
-      return gondolaParts({ x0, x1, depth: d, height: h }).filter(p => p.role !== 'product')
+      return gondolaParts({ id: f.id, x0, x1, depth: d, height: h }).filter(p => p.role !== 'product')
     case 'shelf':
       shelving(out, x0, x1, d, h); break
     case 'rack': { // movable wire bread racks: corner posts per ~3.3 ft rack, wire shelves

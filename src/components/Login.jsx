@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { goToFrontEnd, BACK_END_BASE } from '../frontEnd.js'
-import { login, loginWithClockId, loginWithPin, checkStoreDevice, getStoreDevice, verifyLoginCode, resendLoginCode, rememberTrustedDevice, API_BASE } from '../api.js'
+import { login, requestPasswordReset, loginWithClockId, loginWithPin, checkStoreDevice, getStoreDevice, verifyLoginCode, resendLoginCode, rememberTrustedDevice, API_BASE } from '../api.js'
 import { useToast } from './Toast.jsx'
 
 const CLOCK_DIGITS = 4
@@ -120,6 +120,8 @@ export default function Login({ config, onLogin, theme, onToggleTheme, frontEnd 
   const [code, setCode] = useState('')
   const [rememberDevice, setRememberDevice] = useState(true)
   const [resendIn, setResendIn] = useState(0)
+  // "Forgot password?" — message shown after the link was requested.
+  const [forgotSent, setForgotSent] = useState('')
   const toast = useToast()
 
   useEffect(() => {
@@ -143,6 +145,18 @@ export default function Login({ config, onLogin, theme, onToggleTheme, frontEnd 
     setMode(next)
     setError('')
     setCodeStep(null)
+    setForgotSent('')
+  }
+
+  async function handleForgotSubmit(e) {
+    e.preventDefault()
+    if (!email.trim()) { setError('Enter your email'); return }
+    setLoading(true)
+    setError('')
+    const res = await requestPasswordReset(email.trim())
+    setLoading(false)
+    if (!res.ok) { setError(res.error); return }
+    setForgotSent(res.message || 'If that email belongs to a staff account, we sent a link to it.')
   }
 
   function backToPassword() {
@@ -384,6 +398,9 @@ export default function Login({ config, onLogin, theme, onToggleTheme, frontEnd 
                   )}
                 </button>
               </div>
+              <div style={{ textAlign: 'right', marginTop: 6 }}>
+                <button type="button" className="password-toggle login-forgot-link" style={linkBtn} onClick={() => switchMode('forgot')}>Forgot password?</button>
+              </div>
             </div>
 
             {error && (
@@ -407,6 +424,47 @@ export default function Login({ config, onLogin, theme, onToggleTheme, frontEnd 
               </div>
             )}
           </form>
+        ) : mode === 'forgot' ? (
+          forgotSent ? (
+            <div className="employee-login-form login-forgot-done" role="status">
+              <div className="login-forgot-title">Check your email</div>
+              <p className="login-sub" style={{ lineHeight: 1.5 }}>{forgotSent}</p>
+              <p className="login-sub" style={{ lineHeight: 1.5 }}>Open the email and press <strong>Choose my password</strong>.</p>
+              <button type="button" className="btn-signin" onClick={() => switchMode('email')}>Back to sign in</button>
+            </div>
+          ) : (
+            <form className="employee-login-form" onSubmit={handleForgotSubmit}>
+              <div className="login-forgot-title">Forgot your password?</div>
+              <p className="login-sub" style={{ lineHeight: 1.5, marginBottom: 12 }}>Enter the email you use for the staff portal. We'll email you a link to choose a new password.</p>
+              <div className="login-field">
+                <label className="form-label" htmlFor="forgot-email">Email</label>
+                <input
+                  id="forgot-email"
+                  type="email"
+                  className="form-input"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={e => { setEmail(e.target.value); setError('') }}
+                  autoFocus
+                  autoComplete="email"
+                />
+              </div>
+              {error && (
+                <div className="pin-error">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>
+                  </svg>
+                  {error}
+                </div>
+              )}
+              <button type="submit" className="btn-signin" disabled={!email.trim() || loading}>
+                {loading ? 'Sending…' : 'Email me a link'}
+              </button>
+              <div style={{ textAlign: 'center', marginTop: 12 }}>
+                <button type="button" className="password-toggle" style={linkBtn} onClick={() => switchMode('email')}>← Back to sign in</button>
+              </div>
+            </form>
+          )
         ) : mode === 'pin' ? (
           <div className="employee-login-form">
             <PinPad length={5} title="Enter your 5-digit PIN" onSubmit={handlePinSubmit} loading={loading} error={error} clearError={() => setError('')} resetKey={padReset} />

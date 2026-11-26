@@ -6,7 +6,6 @@ import Pagination from './Pagination.jsx'
 import { useServerList } from '../useServerList.js'
 import ConfirmModal from './ConfirmModal.jsx'
 import FinanceDocuments from './FinanceDocuments.jsx'
-import FinanceChecks, { CheckWriter } from './FinanceChecks.jsx'
 import DateRangePicker from './DateRangePicker.jsx'
 import { usePersistedView } from '../persistedView.js'
 import { termsDays } from '../paymentTerms.js'
@@ -129,11 +128,11 @@ const EMPTY_SUMMARY = {
 
 export default function FinanceTab({ session, toast }) {
   const token = session?.token
+  const [showTotals, setShowTotals] = useState(false) // eye toggle — card amounts start hidden on every visit
   const [vendors, setVendors] = useState([])
   const [usedNames, setUsedNames] = useState([])
   const [docNames, setDocNames] = useState([]) // document names typed by hand before
   const [department, setDepartment] = usePersistedView('finance-department', 'Grocery')
-  const [view, setView] = usePersistedView('finance-view', 'invoices') // 'invoices' | 'checks'
   const [paymentFilter, setPaymentFilter] = useState('all')
   const [vendorFilter, setVendorFilter] = useState('')
   const [fromDate, setFromDate] = useState('')
@@ -211,7 +210,6 @@ export default function FinanceTab({ session, toast }) {
           </select>
         : <span className={`inv-pay-pill ${inv.payment_status === 'paid' ? 'paid' : 'unpaid'}`}>{inv.payment_status === 'paid' ? 'Paid' : 'Unpaid'}</span>,
     },
-    { id: 'check', label: 'Check #', width: 84, nowrap: true, render: inv => inv.check_number ? <span className="chk-inv-num" title="Paid by check">#{inv.check_number}</span> : '—' },
     { id: 'amount', label: 'Amount', align: 'right', width: 120, nowrap: true, render: inv => formatMoney(inv.amount), sortable: true },
     {
       id: 'credit', label: 'Previous Credit', width: 140,
@@ -239,17 +237,12 @@ export default function FinanceTab({ session, toast }) {
         <header className="fin-head">
           <div className="fin-head-title">
             <div className="inv-kicker">Finance · Accounts Payable</div>
-            <h3>{view === 'checks' ? 'Checks' : 'Vendor Invoices'}</h3>
-            {view !== 'checks' && <span className="fin-head-sub">
+            <h3>Vendor Invoices</h3>
+            <span className="fin-head-sub">
               {loading && !list.data ? 'Loading…' : `${departmentCount.toLocaleString()} ${allDepts ? '' : deptLabel(viewDept, viewSub) + ' '}invoice${departmentCount === 1 ? '' : 's'}${allDepts ? ' · all departments' : ''}`}
-            </span>}
+            </span>
           </div>
           <div className="fin-head-actions">
-            <div className="inv-status-filter-pills chk-view-switch" role="tablist">
-              <button type="button" role="tab" aria-selected={view !== 'checks'} className={view !== 'checks' ? 'active' : ''} onClick={() => setView('invoices')}>Vendor Invoices</button>
-              <button type="button" role="tab" aria-selected={view === 'checks'} className={view === 'checks' ? 'active' : ''} onClick={() => setView('checks')}>Checks</button>
-            </div>
-            {view !== 'checks' && <>
             <label className="fin-dept">
               <span>Department</span>
               <select className="inv-input" value={department} onChange={e => { setDepartment(e.target.value); setVendorFilter('') }}>
@@ -257,17 +250,27 @@ export default function FinanceTab({ session, toast }) {
                 {deptOptions()}
               </select>
             </label>
+            {canViewTotals && (
+              <button
+                type="button"
+                className={`inv-btn fin-eye ${showTotals ? 'on' : ''}`}
+                onClick={() => setShowTotals(v => !v)}
+                title={showTotals ? 'Hide amounts' : 'Show amounts'}
+                aria-label={showTotals ? 'Hide amounts' : 'Show amounts'}
+                aria-pressed={showTotals}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                  <circle cx="12" cy="12" r="3" />
+                  {!showTotals && <line x1="3" y1="3" x2="21" y2="21" />}
+                </svg>
+              </button>
+            )}
             {canEdit && <button type="button" className="inv-btn primary" onClick={() => setEditing('new')}>+ New Invoice</button>}
             {cols.menu}
-            </>}
           </div>
         </header>
 
-        {view === 'checks' ? (
-          <div className="fin-body">
-            <FinanceChecks token={token} toast={toast} onInvoiceChanged={reload} />
-          </div>
-        ) : (
         <div className="fin-body">
           {canViewTotals && <>
           <div className="fin-cards">
@@ -281,14 +284,14 @@ export default function FinanceTab({ session, toast }) {
                 onClick={() => c.filter && setPaymentFilter(paymentFilter === c.filter ? 'all' : c.filter)}
               >
                 <span className="inv-ap-label">{c.label}</span>
-                <strong className="inv-ap-amount" style={{ color: c.color }}>{formatMoney(c.data.total)}</strong>
+                <strong className="inv-ap-amount" style={{ color: c.color }}>{showTotals ? formatMoney(c.data.total) : '$ • • • • •'}</strong>
                 <span className="inv-ap-sub">{c.data.count} invoice{c.data.count === 1 ? '' : 's'} · {c.hint}</span>
               </button>
             ))}
           </div>
           {summary.noDueDate.count > 0 && (
             <div className="inv-alert fin-note">
-              {summary.noDueDate.count} unpaid invoice{summary.noDueDate.count === 1 ? '' : 's'} ({formatMoney(summary.noDueDate.total)}) have no due date — add one so they show in the cards above.
+              {summary.noDueDate.count} unpaid invoice{summary.noDueDate.count === 1 ? '' : 's'} {showTotals ? ` (${formatMoney(summary.noDueDate.total)})` : ''} have no due date — add one so they show in the cards above.
             </div>
           )}
           </>}
@@ -335,7 +338,6 @@ export default function FinanceTab({ session, toast }) {
           />
           <Pagination list={list} noun="invoices" />
         </div>
-        )}
       </section>
 
       {editing && (
@@ -358,11 +360,6 @@ export default function FinanceTab({ session, toast }) {
             toast?.success?.(editing === 'new' ? `Invoice ${saved.invoice_number} added` : `Invoice ${saved.invoice_number} saved`)
             setEditing(keepOpen ? 'new' : null)
           }}
-          onCheckPrinted={(res, problem) => {
-            if (res.invoice) reload()
-            if (problem) toast?.error?.(problem); else if (problem !== null) toast?.success?.(`Check #${res.check.check_number} done — invoice ${res.check.invoice_number} marked Paid`)
-            setEditing(null)
-          }}
           onDeleted={inv => {
             reload()
             toast?.success?.(`Invoice ${inv.invoice_number} removed`)
@@ -374,8 +371,7 @@ export default function FinanceTab({ session, toast }) {
   )
 }
 
-function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames, onDocName, onDocCount, canEdit, canDelete, onClose, onSaved, onDeleted, onCheckPrinted }) {
-  const [writingCheck, setWritingCheck] = useState(false)
+function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames, onDocName, onDocCount, canEdit, canDelete, onClose, onSaved, onDeleted }) {
   const [form, setForm] = useState(() => {
     if (invoice) return formFromInvoice(invoice)
     const [dept, sub] = splitDeptKey(department)
@@ -408,10 +404,10 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
   }, [dirty, readOnly, onClose])
 
   useEffect(() => {
-    const onKey = e => { if (e.key === 'Escape' && !confirmDelete && !confirmDiscard && !writingCheck) tryClose() }
+    const onKey = e => { if (e.key === 'Escape' && !confirmDelete && !confirmDiscard) tryClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tryClose, confirmDelete, confirmDiscard, writingCheck])
+  }, [tryClose, confirmDelete, confirmDiscard])
 
   function set(field, value) {
     setForm(f => ({ ...f, [field]: value }))
@@ -503,7 +499,7 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
       <div className="doc-upload-box fin-form-box">
         <div className="doc-upload-head">
           {invoice ? `Invoice ${invoice.invoice_number}` : 'New Vendor Invoice'}
-          {invoice && <small className="fin-form-meta">{invoice.check_number ? `Paid by check #${invoice.check_number} · ` : ''}{invoice.receiving_id ? 'From Inventory receiving · ' : ''}Added by {invoice.created_by || '—'}{invoice.updated_by && invoice.updated_by !== invoice.created_by ? ` · last edit ${invoice.updated_by}` : ''}</small>}
+          {invoice && <small className="fin-form-meta">{invoice.receiving_id ? 'From Inventory receiving · ' : ''}Added by {invoice.created_by || '—'}{invoice.updated_by && invoice.updated_by !== invoice.created_by ? ` · last edit ${invoice.updated_by}` : ''}</small>}
         </div>
         <form onSubmit={submit}>
           <div className="doc-upload-body">
@@ -609,10 +605,6 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
               ? <button type="button" className="inv-btn danger" disabled={saving} onClick={() => setConfirmDelete(true)}>Remove</button>
               : <span />}
             <div className="inv-row-actions">
-              {invoice && !readOnly && !invoice.check_number && (
-                <button type="button" className="inv-btn chk-print-btn" disabled={saving || dirty}
-                  title={dirty ? 'Save your changes first' : 'Print a check for this invoice'} onClick={() => setWritingCheck(true)}>🖨 Print check</button>
-              )}
               <button type="button" className="inv-btn" onClick={tryClose} disabled={saving}>{readOnly ? 'Close' : 'Cancel'}</button>
               {!readOnly && !invoice && (
                 <button type="button" className="inv-btn" disabled={saving} onClick={e => submit(e, true)}>Save &amp; add another</button>
@@ -630,10 +622,6 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
           onConfirm={doDelete}
           onCancel={() => setConfirmDelete(false)}
         />
-      )}
-      {writingCheck && (
-        <CheckWriter token={token} invoice={invoice} onClose={() => setWritingCheck(false)}
-          onPrinted={(res, problem) => { setWritingCheck(false); onCheckPrinted(res, problem) }} />
       )}
       {confirmDiscard && (
         <ConfirmModal

@@ -393,6 +393,12 @@ export default function InventoryProducts({ session, access, adminOverride = fal
     setSelected(prev => (prev ? { ...prev, ...patch } : prev))
   }
 
+  // Same shipping size copied onto other products — refresh any of them on this page.
+  function copiedShipping(ids, patch) {
+    const set = new Set(ids)
+    setRows(prev => prev.map(r => set.has(r.id) ? { ...r, ...patch } : r))
+  }
+
   return (
     <div className="inv-catalog" ref={catalogRef}>
       {confirmModal}
@@ -705,7 +711,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
 
             <ProductLocations token={token} upc={selected.upc} canEdit={canEditLocations} onCountsChange={updateLocationCounts} />
 
-            <ProductShipping token={token} product={selected} canEdit={canEnterDetails} onSaved={updateShipping} />
+            <ProductShipping token={token} product={selected} canEdit={canEnterDetails} onSaved={updateShipping} onCopied={copiedShipping} />
 
             {pricingError && <div className="inv-alert" style={{ background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)', marginTop: 10 }}>⚠ {pricingError}</div>}
             </div>

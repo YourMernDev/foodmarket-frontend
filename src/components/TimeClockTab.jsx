@@ -34,6 +34,7 @@ import ConfirmModal from './ConfirmModal.jsx'
 import EmployeeDocuments from './EmployeeDocuments.jsx'
 import EmployeeFormPackets from './EmployeeFormPackets.jsx'
 import StaffPortalLogin from './StaffPortalLogin.jsx'
+import EmployeePreviewDrawer from './EmployeePreviewDrawer.jsx'
 import OpenShiftsTab, { OPEN_SHIFT_ACTIVE, OPEN_SHIFT_TAKEN, OpenShiftStatusPill, ReassignShiftModal, ReleaseShiftModal } from './OpenShiftsTab.jsx'
 import { usePersistedView } from '../persistedView.js'
 
@@ -1504,6 +1505,10 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   const [empSearchActive, setEmpSearchActive] = useState('')
   const [empDeptSearch, setEmpDeptSearch] = useState('all')
   const [empDeptActive, setEmpDeptActive] = useState('all')
+  // Employees table: clicking a row previews that person in a side panel.
+  const [previewEmpId, setPreviewEmpId] = useState(null)
+  const empTableRef = useRef(null)
+  const [revealedRates, setRevealedRates] = useState({})
   const [scheduleNotice, setScheduleNotice] = useState('')
   const [cellModal, setCellModal] = useState(null) // { employeeId, date, shift|null }
   const [activityEmployee, setActivityEmployee] = useState('all')
@@ -1593,6 +1598,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   const canEmployeeDocs = access.has('timeClock.employeeDocuments')
   const canStaffLogins = access.has('timeClock.staffLogins')
   const canSendEmployeeForms = access.has('timeClock.onboardingForms')
+  const canEmailEmployees = access.has('timeClock.emailEmployees')
   const myDeptId = session?.dept || dept?.id || ''
   // viewOwnDept or postSchedule-only users are always dept-restricted
   // (used by Activity Logs / Summary dept filtering below — unrelated to
@@ -2077,8 +2083,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     event.preventDefault()
     const employeeId = employeeForm.employeeId.trim()
     const name = employeeForm.name.trim()
-    if (!name || !employeeId || !employeeForm.password.trim()) {
-      setEmployeeNotice('Full Name, Employee ID, and Password are required.')
+    if (!name || !employeeId) {
+      setEmployeeNotice('Full Name and Employee ID are required.')
       return
     }
     if (deptRestricted && employeeForm.departmentId !== myDeptId) {
@@ -2088,6 +2094,11 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     const duplicate = employees.some(emp => emp.id !== editingEmployeeId && clockEmployeeId(emp) === employeeId)
     if (duplicate) {
       setEmployeeNotice('That Employee ID already exists.')
+      return
+    }
+    const emailTyped = (employeeForm.email || '').trim()
+    if (emailTyped && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTyped)) {
+      setEmployeeNotice('That email address doesn’t look right. Fix it or leave it blank.')
       return
     }
     const ssnDigits = (employeeForm.ssn || '').replace(/\D/g, '')
@@ -2102,7 +2113,6 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       ssnClear: !ssnDigits && !!employeeForm.ssnClear,
       name,
       employeeId,
-      password: employeeForm.password.trim(),
       hourlyRate: normalizeRate(employeeForm.hourlyRate),
       active: employeeForm.active !== false,
     }
@@ -2896,6 +2906,14 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // The full list stays in state so saving never drops other departments' rows
   // (the server also refuses changes to them).
   const employeesInScope = deptRestricted ? employees.filter(emp => emp.departmentId === myDeptId) : employees
+  const visibleEmployees = employeesInScope.filter(emp => {
+    if (empDeptActive !== 'all' && emp.departmentId !== empDeptActive) return false
+    if (!empSearchActive.trim()) return true
+    const q = empSearchActive.toLowerCase()
+    return employeeName(emp).toLowerCase().includes(q) || clockEmployeeId(emp).includes(q)
+  })
+  const previewIndex = previewEmpId ? visibleEmployees.findIndex(emp => emp.id === previewEmpId) : -1
+  const previewEmployee = previewIndex >= 0 ? visibleEmployees[previewIndex] : null
 
   const deptEmployeeIds = deptRestricted
     ? new Set(activeEmployees.filter(emp => emp.departmentId === myDeptId).map(emp => clockEmployeeId(emp)))
@@ -3437,7 +3455,6 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
           <form className="tc-admin-form" onSubmit={saveEmployeeForm}>
             <label>Full Name<input value={employeeForm.name} onChange={e => setEmployeeForm({ ...employeeForm, name: e.target.value })} /></label>
             <label>Employee ID<input value={employeeForm.employeeId} onChange={e => setEmployeeForm({ ...employeeForm, employeeId: e.target.value.replace(/\D/g, '').slice(0, 8) })} /></label>
-            <label>Password<input value={employeeForm.password} onChange={e => setEmployeeForm({ ...employeeForm, password: e.target.value })} /></label>
             <label>Hourly Rate ($)<input type="number" min="0" step="0.01" value={employeeForm.hourlyRate} onChange={e => setEmployeeForm({ ...employeeForm, hourlyRate: e.target.value })} /></label>
             <label>Department<select value={employeeForm.departmentId} onChange={e => setEmployeeForm({ ...employeeForm, departmentId: e.target.value, workArea: '' })}>
               {!deptRestricted && <option value="">Department</option>}
@@ -3460,8 +3477,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                 </label>
               )
             })()}
-            <label>Phone<input type="tel" value={employeeForm.phone} onChange={e => setEmployeeForm({ ...employeeForm, phone: e.target.value })} placeholder="e.g. 407-555-0123" /></label>
-            <label>Email<input type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" /></label>
+            <label>Phone <span className="tc-optional-label">(optional)</span><input type="tel" value={employeeForm.phone} onChange={e => setEmployeeForm({ ...employeeForm, phone: e.target.value })} placeholder="e.g. 407-555-0123" /></label>
+            <label>Email <span className="tc-optional-label">(optional)</span><input type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" /></label>
             <label>Payment Method<select value={employeeForm.paymentMethod} onChange={e => setEmployeeForm({ ...employeeForm, paymentMethod: e.target.value })}>
               <option value="">Select...</option>
               {(config.paymentMethods || ['Direct Deposit', 'Check', 'Cash', 'Zelle']).map(m => (
@@ -3585,7 +3602,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             </div>
           </div>
 
-          <div className="tc-table-wrap">
+          <div className="tc-table-wrap" ref={empTableRef}>
             <table className="tc-table tc-emp-table">
               <thead><tr>
                 {empCols.sr && <th style={{ width: 52 }}>#</th>}
@@ -3601,12 +3618,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                 {empCols.actions && <th>Actions</th>}
               </tr></thead>
               <tbody>
-                {employeesInScope.filter(emp => {
-                  if (empDeptActive !== 'all' && emp.departmentId !== empDeptActive) return false
-                  if (!empSearchActive.trim()) return true
-                  const q = empSearchActive.toLowerCase()
-                  return employeeName(emp).toLowerCase().includes(q) || clockEmployeeId(emp).includes(q)
-                }).map((employee, rowIdx) => {
+                {visibleEmployees.map((employee, rowIdx) => {
                   const dept = (config.departments || []).find(d => d.id === employee.departmentId)
                   const tcName = employeeName(employee).toLowerCase()
                   const mainEmp = (config.employees || []).find(me =>
@@ -3615,7 +3627,15 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                   const mainDept = mainEmp ? (config.departments || []).find(d => d.id === mainEmp.departmentId) : null
                   const hasMismatch = mainEmp && mainEmp.departmentId && mainEmp.departmentId !== employee.departmentId
                   return (
-                  <tr key={employee.id} className={hasMismatch ? 'needs-fix' : ''}>
+                  <tr key={employee.id}
+                    className={['tc-emp-row', hasMismatch ? 'needs-fix' : '', previewEmpId === employee.id ? 'is-previewed' : ''].filter(Boolean).join(' ')}
+                    aria-selected={previewEmpId === employee.id}
+                    title="Click to preview"
+                    onClick={e => {
+                      // Buttons/links inside the row (Edit, Delete, Fix, Show…) keep their own job.
+                      if (e.target.closest('button, a, input, select, label')) return
+                      setPreviewEmpId(previewEmpId === employee.id ? null : employee.id)
+                    }}>
                     {empCols.sr && <td data-label="#"><span className="acct-sn">{rowIdx + 1}</span></td>}
                     {empCols.name && <td data-label="Name">{employeeName(employee)}</td>}
                     {empCols.id && <td data-label="ID">{clockEmployeeId(employee)}</td>}
@@ -3631,7 +3651,16 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                         </div>
                       )}
                     </td>}
-                    {empCols.rate && <td data-label="Rate">{money(employee.hourlyRate || employee.rate)}</td>}
+                    {empCols.rate && <td data-label="Rate">
+                      <button type="button" className="settings-secondary-btn" aria-label={`${revealedRates[employee.id] ? 'Hide' : 'Show'} hourly rate for ${employeeName(employee)}`} aria-pressed={!!revealedRates[employee.id]} onClick={() => setRevealedRates(prev => ({ ...prev, [employee.id]: !prev[employee.id] }))}>
+                        {revealedRates[employee.id] ? money(employee.hourlyRate || employee.rate) : (
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: 'block' }}>
+                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </svg>
+                        )}
+                      </button>
+                    </td>}
                     {empCols.paymentMethod && <td data-label="Payment">{employee.paymentMethod || '-'}</td>}
                     {empCols.ssn && <td data-label="SSN" style={{ whiteSpace: 'nowrap' }}>
                       {employee.ssnLast4 ? (
@@ -3658,6 +3687,29 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
               </tbody>
             </table>
           </div>
+          {previewEmployee && (
+            <EmployeePreviewDrawer
+              employee={previewEmployee}
+              name={employeeName(previewEmployee)}
+              clockId={clockEmployeeId(previewEmployee)}
+              department={(config.departments || []).find(d => d.id === previewEmployee.departmentId)}
+              frontEndLevelName={(config.frontEndRoles || []).find(r => r.id === previewEmployee.frontEndRoleId)?.name || ''}
+              hasPrev={previewIndex > 0}
+              hasNext={previewIndex < visibleEmployees.length - 1}
+              onPrev={() => setPreviewEmpId(visibleEmployees[previewIndex - 1]?.id || null)}
+              onNext={() => setPreviewEmpId(visibleEmployees[previewIndex + 1]?.id || null)}
+              onClose={() => setPreviewEmpId(null)}
+              onEdit={() => {
+                editEmployee(previewEmployee)
+                setPreviewEmpId(null)
+                setTimeout(() => document.querySelector('.tc-admin-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0)
+              }}
+              canEmail={canEmailEmployees && !!API_BASE}
+              canSendForms={canSendEmployeeForms && !!API_BASE}
+              token={session?.token}
+              tableRef={empTableRef}
+            />
+          )}
         </section>
       )}
 

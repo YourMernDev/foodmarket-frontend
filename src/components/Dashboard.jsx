@@ -23,6 +23,7 @@ const AccountingTab = lazy(() => import('./AccountingTab.jsx'))
 const CustomerInboxTab = lazy(() => import('./CustomerInboxTab.jsx'))
 const SecurityTab = lazy(() => import('./SecurityTab.jsx'))
 const FinanceTab = lazy(() => import('./FinanceTab.jsx'))
+const AvailabilityTab = lazy(() => import('./AvailabilityTab.jsx'))
 import { API_BASE, fetchConfig, fetchOrders, fetchAllWooOrders, getCachedWooOrders, fetchRequisitions, fetchAttendanceAlerts, triggerOrdersSync } from '../api.js'
 import { getPermissions, getFrontEndRole, legacyAdmin } from '../permissions.js'
 import { isMeatSku } from '../barcode.js'
@@ -58,7 +59,7 @@ function readLocalConfig(initialConfig) {
       ...parsed,
       itemCatalog: normalizeCatalog(parsed.itemCatalog?.length ? parsed.itemCatalog : initialConfig.itemCatalog || []),
       permissionGroups: mergePermissionGroups(initialConfig.permissionGroups || [], parsed.permissionGroups || []),
-      roles: normalizeRolePermissions(parsed.roles?.length ? parsed.roles : initialConfig.roles || []),
+      roles: seedAvailabilityPermissions(normalizeRolePermissions(parsed.roles?.length ? parsed.roles : initialConfig.roles || [])),
     }
   } catch {
     return initialConfig
@@ -88,6 +89,30 @@ function mergePermissionGroups(defaultGroups, savedGroups) {
       ...savedGroup,
       permissions: mergeById(defaultGroup.permissions || [], savedGroup.permissions || []),
     }
+  })
+}
+
+// Availability (new section) defaults, applied once per access level until it is
+// saved with the toggles — mirrors availabilityPerm() in availability.php.
+function seedAvailabilityPermissions(roles) {
+  return (roles || []).map(role => {
+    if ((role._availabilitySeeded && role._availability2Seeded && role._availability3Seeded) || role.permissions?.includes('*')) return role
+    const permissions = new Set(role.permissions || [])
+    const lead = ['admin_manager', 'store_manager', 'department_lead'].includes(role.id)
+    if (!role._availabilitySeeded) {
+      permissions.add('availability.viewSection')
+      if (lead) permissions.add('availability.viewTeam')
+      if (['admin_manager', 'store_manager'].includes(role.id)) ['availability.viewAll', 'availability.editOthers'].forEach(p => permissions.add(p))
+    }
+    if (!role._availability2Seeded) {
+      ['availability.messageManager', 'availability.viewTeamShifts', 'availability.requestDayOff'].forEach(p => permissions.add(p))
+      if (lead) ['availability.messageTeam', 'availability.viewHistory'].forEach(p => permissions.add(p))
+    }
+    if (!role._availability3Seeded) {
+      permissions.add('availability.askCoworker')
+      if (lead) permissions.add('availability.approvePickups')
+    }
+    return { ...role, permissions: [...permissions] }
   })
 }
 
@@ -130,6 +155,7 @@ const TABS = [
   { id: 'catering', label: 'Catering Orders', icon: 'M3 6h18M5 6v14h14V6M8 10h8M8 14h5', adminOnly: false, kitchenOnly: false, permKey: 'catering' },
   { id: 'po', label: 'Purchase Order', icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8', adminOnly: false, kitchenOnly: true },
   { id: 'balance', label: 'Balance Sheet', icon: 'M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', adminOnly: false, kitchenOnly: false, permKey: 'balanceSheet' },
+  { id: 'availability', label: 'Schedule', icon: 'M3 4h18v18H3zM16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13', adminOnly: false, kitchenOnly: false, permKey: 'availability' },
   { id: 'timeclock', label: 'Time Clock', icon: 'M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', adminOnly: false, kitchenOnly: false, permKey: 'timeClock' },
   { id: 'inventory', label: 'Inventory', icon: 'M21 16V8a2 2 0 0 0-1-1.73L13 2.27a2 2 0 0 0-2 0L4 6.27A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.3 7 12 12l8.7-5M12 22V12', adminOnly: false, kitchenOnly: false, permKey: 'inventory' },
   { id: 'floor', label: 'Floor Operations', icon: 'M1 22h22M3 22V10l9-6 9 6v12M8 22V14h8v8', adminOnly: false, kitchenOnly: false, permKey: 'floor' },
@@ -172,13 +198,14 @@ const TAB_ROUTES = {
   po: '/purchase-orders', catering: '/catering', balance: '/balance-sheet',
   timeclock: '/time-clock', inventory: '/inventory', floor: '/floor', signs: '/signs', shelflabels: '/shelf-labels', wastage: '/wastage', dailyreturn: '/daily-return',
   creditmemo: '/credit-memo', jobs: '/tasks', help: '/help', settings: '/settings',
-  accounting: '/accounting', finance: '/finance', customerinbox: '/customer-inbox', security: '/security',
+  accounting: '/accounting', finance: '/finance', availability: '/schedule', customerinbox: '/customer-inbox', security: '/security',
 }
 const ROUTE_TO_TAB = Object.fromEntries(Object.entries(TAB_ROUTES).map(([k, v]) => [v, k]))
 // Case and lead detail sub-routes stay inside Customer Inbox.
 // Requisitions → Email Vendor (Meat Request "Send Email") stays inside Requisitions.
 const REQ_EMAIL_PATH = '/requisitions/email'
-const tabForPath = path => ROUTE_TO_TAB[path] || (/^\/customer-inbox\/.+\/?$/.test(path) ? 'customerinbox' : path === REQ_EMAIL_PATH ? 'reqs' : undefined)
+// Old links: the Schedule section was called Availability (/availability) until 2026-11-23.
+const tabForPath = path => ROUTE_TO_TAB[path] || (path === '/availability' ? 'availability' : null) || (/^\/customer-inbox\/.+\/?$/.test(path) ? 'customerinbox' : path === REQ_EMAIL_PATH ? 'reqs' : undefined)
 
 export default function Dashboard({ config: initialConfig, session, dept: initialDept, onLogout, theme, onToggleTheme }) {
   const toast = useToast()
@@ -291,6 +318,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const canViewCatering = access.has('catering.viewSection')
   const canViewCreditMemo = access.has('creditMemo.viewSection')
   const canViewTimeClock = access.has('timeClock.viewSection')
+  const canViewAvailability = access.has('availability.viewSection')
   const canViewJobs = access.has('jobs.viewSection')
   // Accounting is a merged parent nav item over two otherwise-separate
   // subsections; it's visible if the user can see either one. No new
@@ -372,7 +400,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
         // so a periodic refresh here can't silently drop them from the UI.
         setConfig(prev => {
           const merged = readLocalConfig(freshConfig)
-          return { ...merged, permissionGroups: mergePermissionGroups(prev.permissionGroups || [], merged.permissionGroups || []) }
+          return { ...merged, roles: seedAvailabilityPermissions(merged.roles || []), permissionGroups: mergePermissionGroups(prev.permissionGroups || [], merged.permissionGroups || []) }
         })
       }
     }
@@ -739,6 +767,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     creditmemo:{ bg: 'rgba(59,130,246,0.13)',  color: '#3b82f6' },
     finance:   { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     jobs:      { bg: 'rgba(22,163,74,0.13)',   color: '#16a34a' },
+    availability: { bg: 'rgba(55,123,72,0.13)', color: '#377b48' },
     security:  { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     help:      { bg: 'rgba(14,165,233,0.13)',  color: '#0ea5e9' },
     settings:  { bg: 'var(--surface2)',         color: 'var(--text3)' },
@@ -759,6 +788,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     if (t.id === 'catering' && !canViewCatering) return false
     if (t.id === 'balance' && !canViewBalance) return false
     if (t.id === 'timeclock' && !canViewTimeClock) return false
+    if (t.id === 'availability' && !canViewAvailability) return false
     if (t.id === 'inventory' && !canViewInventory) return false
     if (t.id === 'floor' && !canViewFloor) return false
     if (t.id === 'signs' && !canViewSigns) return false
@@ -998,6 +1028,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
                 if (t.id === 'catering' && !canViewCatering) return null
                 if (t.id === 'balance' && !canViewBalance) return null
                 if (t.id === 'timeclock' && !canViewTimeClock) return null
+                if (t.id === 'availability' && !canViewAvailability) return null
                 if (t.id === 'inventory' && !canViewInventory) return null
                 if (t.id === 'signs' && !canViewSigns) return null
                 if (t.id === 'shelflabels' && !canViewShelfLabels) return null
@@ -1168,6 +1199,12 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
             canViewSecurity
               ? <SecurityTab key={refreshKey} session={session} toast={toast} access={access} />
               : <div className="cm-empty">You don't have access to Security. Ask the owner to enable it for your access level.</div>
+          )}
+
+          {tab === 'availability' && (
+            canViewAvailability
+              ? <AvailabilityTab key={refreshKey} session={session} config={config} access={access} toast={toast} />
+              : <div className="cm-empty">You don't have access to Schedule. Ask an admin to enable it for your access level.</div>
           )}
 
           {tab === 'finance' && (

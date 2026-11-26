@@ -130,6 +130,8 @@ const GONDOLA_AISLE_NOTE = 'MEASURED main run: 40 ft = ten 4 ft sections on each
 // Maps saved before the 40 ft measurement still carry the plan's 45 ft estimate (some even as plain 'shelf'): turn those
 // three into 40 ft gondola runs centred on the same spot. Anything someone has since resized by hand is left alone.
 function upgradeGondolaAisle(item) {
+  // 2026-11-24: walkways are now the numbered aisles (Inventory → Aisles), so the gondola runs are "Grocery gondola N".
+  if (/^flr_aisle[123]$/.test(item.id) && /^Grocery aisle [123] \(all gondola\)$/.test(item.name || "")) item = { ...item, name: "Grocery gondola " + item.id.slice(-1) }
   if (!/^flr_aisle[123]$/.test(item.id) || item.length !== 45 || !['shelf', 'gondola'].includes(item.kind)) return item
   const shift = (45 - 40) / 2, along = item.orient === 'along'
   return { ...item, kind: 'gondola', length: 40, depth: 4, confirmed: true, note: GONDOLA_AISLE_NOTE, x: along ? round1(item.x + shift) : item.x, y: along ? item.y : round1(item.y + shift) }
@@ -198,9 +200,9 @@ export function defaultFloorItems() {
     F('flr_promo1', 'Promo table 1', 'box', [1054, 676, 1144, 740], { dept: 'Checkout', type: 'table', center: true, depth: 3, height: 3 }),
     // the three grocery aisles (all gondola, shelved on both sides) and the gondola + freezers back to back
     // 40 ft main runs (MEASURED 2026-10-24: ten 4 ft sections a side), centred where the plan's 45 ft estimate (px 388–950) was: 40 ft = 500 px → px 419–919
-    F('flr_aisle1', 'Grocery aisle 1 (all gondola)', 'gondola', [419, 255, 919, 346], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
-    F('flr_aisle2', 'Grocery aisle 2 (all gondola)', 'gondola', [419, 432, 919, 529], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
-    F('flr_aisle3', 'Grocery aisle 3 (all gondola)', 'gondola', [419, 617, 919, 714], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
+    F('flr_aisle1', 'Grocery gondola 1', 'gondola', [419, 255, 919, 346], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
+    F('flr_aisle2', 'Grocery gondola 2', 'gondola', [419, 432, 919, 529], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
+    F('flr_aisle3', 'Grocery gondola 3', 'gondola', [419, 617, 919, 714], { dept: 'Grocery', center: true, length: 40, depth: 4, height: 5.5, confirmed: true, note: GONDOLA_AISLE_NOTE }),
     F('flr_gondfz', 'Gondola shelves (facing the dairy)', 'shelf', [388, 755, 950, 803], { dept: 'Grocery', depth: 'plan', height: 5.5, note: 'Back to back with the freezers behind it. From the 2D plan, not measured' }),
     F('flr_freezers', 'Freezers', 'freezer', [388, 803, 950, 850], { dept: 'Frozen', depth: 'plan', note: 'Back to back with the gondola shelves; the number of doors is a guess (about 3 ft each)' }),
     // meat, along the right side wall

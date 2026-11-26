@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react'
-import { fetchStoreMap, saveStoreMap } from '../api.js'
+import { fetchStoreMap, saveStoreMap, fetchAisles } from '../api.js'
 import { layoutWall, GONDOLA } from '../storeMap.js'
 import { allMapObjects, createMapObject, upsertObject, patchMapObject, deleteMapObject, duplicateMapObject, objectSource } from '../mapObjects.js'
 import { typeLabel } from '../mapObjectTypes.js'
@@ -22,6 +22,7 @@ import MeasureTool from './MeasureTool.jsx'
 import MapEditor from './MapEditor.jsx'
 import MapObjectPanel from './MapObjectPanel.jsx'
 import MapLayoutLists from './MapLayoutLists.jsx'
+import MapProductFind from './MapProductFind.jsx'
 
 // three.js is big — it only downloads when someone opens the Store Map tab.
 const StoreMap3D = lazy(() => import('./StoreMap3D.jsx'))
@@ -60,8 +61,11 @@ export default function FloorMap({ token, canEdit, toast }) {
   const [layerMem, setLayerMem] = useState(loadLayerMemory) // layers per mode, remembered for this browser session
   const [measure, setMeasure] = useState({ active: false, a: null, b: null })
   const [focus, setFocus] = useState(null)
-  const [mapStyle, setMapStyle] = useState('detailed') // 'simple' = the sketch-style whole-store map (same layout data)
+  const [mapStyle, setMapStyle] = useState('simple') // 'simple' = the sketch-style whole-store map (same layout data); default since 2026-11-24 (aisle signs + product search live there)
   const [simpleNames, setSimpleNames] = useState(true)
+  const [aisleSigns, setAisleSigns] = useState(true)
+  const [productHighlight, setProductHighlight] = useState(null) // { spots, nonce } from Find a product
+  const [aisles, setAisles] = useState([]) // Inventory → Aisles, for the aisle number signs on the Simple map
   const [simpleView, setSimpleView] = useState({ kind: 'overview', nonce: 0 })
   const apiRef = useRef(null)
 
@@ -72,6 +76,7 @@ export default function FloorMap({ token, canEdit, toast }) {
       if (r.ok && r.map) { const m = sanitizeFullMapDocument(r.map); setSaved(m); setMap(m) }
       setLoading(false)
     })
+    fetchAisles(token).then(r => { if (live && r.ok) setAisles(r.aisles || []) })
     return () => { live = false }
   }, [token])
 
@@ -254,14 +259,18 @@ export default function FloorMap({ token, canEdit, toast }) {
           ))}
         </div>
         <label className="sm-spawn"><input type="checkbox" checked={simpleNames} onChange={e => setSimpleNames(e.target.checked)} /> Names</label>
+        <label className="sm-spawn"><input type="checkbox" checked={aisleSigns} onChange={e => setAisleSigns(e.target.checked)} /> Aisle numbers</label>
         <span className="sm-hint">Drag to turn · scroll or pinch to zoom · right-drag to move · click a fixture to select it</span>
+      </div>
+      <div className="sm-toolbar sm-toolbar--find">
+        <MapProductFind token={token} map={map} aisles={aisles} onHighlight={h => { setProductHighlight(h); if (h) setAisleSigns(true) }} />
       </div>
       <div className="sm-stage sm-stage--sketch">
         {glError
           ? <div className="inv-alert">{glError}</div>
           : (
             <Suspense fallback={<div className="inv-empty">Loading 3D…</div>}>
-              <SimpleStoreMap map={map} selectedId={selectedId} onSelect={id => setSelectedId(id)} onError={setGlError} viewKind={simpleView.kind} viewNonce={simpleView.nonce} names={simpleNames} />
+              <SimpleStoreMap map={map} selectedId={selectedId} onSelect={id => setSelectedId(id)} onError={setGlError} viewKind={simpleView.kind} viewNonce={simpleView.nonce} names={simpleNames} aisles={aisles} aisleSigns={aisleSigns} highlight={productHighlight} />
             </Suspense>
           )}
         {selected && (

@@ -123,6 +123,22 @@ function codeRequiredResult(data) {
   return { ok: true, codeRequired: true, challengeId: data.challengeId, sentTo: data.sentTo, emailFailed: !!data.emailFailed, resendInSeconds: data.resendInSeconds, rememberDays: data.rememberDays }
 }
 
+// "Forgot password?" — the server always answers the same way (never says whether the email exists).
+export async function requestPasswordReset(email) {
+  try {
+    const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return { ok: false, error: data.error || `Could not send (${res.status})` }
+    return { ok: true, message: data.message }
+  } catch (error) {
+    return { ok: false, error: error?.message || 'Cannot reach server' }
+  }
+}
+
 export async function login(email, password) {
   const paths = ['/auth/login', '/index.php/auth/login']
   let lastError = ''
@@ -1324,14 +1340,17 @@ export async function redeemVoucher(token, id, formData) {
     if (formData.transaction_total !== undefined && formData.transaction_total !== '') fd.set('transaction_total', formData.transaction_total)
     if (formData.note) fd.set('note', formData.note)
     if (formData.receipt) fd.set('receipt', formData.receipt)
+    // Same key on every retry of one attempt → the server never records it twice.
+    if (formData.request_key) fd.set('request_key', formData.request_key)
+    if (formData.allow_shared_receipt) fd.set('allow_shared_receipt', '1')
     const r = await fetch(`${API_BASE}/vouchers/${id}/redeem`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${token}` },
       body: fd,
     })
     const data = await safeJson(r)
-    return { ok: r.ok, ...data }
-  } catch { return { ok: false } }
+    return { ok: r.ok, httpStatus: r.status, ...data }
+  } catch { return { ok: false, networkError: true } }
 }
 
 export async function fetchVoucherLookup(voucherNumber, key) {
@@ -2450,6 +2469,30 @@ export async function updateInventoryProductShipping(token, id, fields) {
         ship_length_in: fields.ship_length_in,
         ship_width_in: fields.ship_width_in,
         ship_height_in: fields.ship_height_in,
+        ship_package_type: fields.ship_package_type ?? '',
+      })
+    })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) {
+    return { ok: false, error: e.message || 'Cannot reach server' }
+  }
+}
+
+// Copy one shipping size onto many products: ids = inventory_products ids.
+export async function bulkUpdateProductShipping(token, ids, fields) {
+  try {
+    const res = await fetch(`${API_BASE}/inventory/products/shipping-bulk`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        ids,
+        ship_weight_lb: fields.ship_weight_lb,
+        ship_length_in: fields.ship_length_in,
+        ship_width_in: fields.ship_width_in,
+        ship_height_in: fields.ship_height_in,
+        ship_package_type: fields.ship_package_type ?? '',
       })
     })
     const data = await safeJson(res)
@@ -2822,26 +2865,6 @@ export const saveFinanceInvoice = (token, id, fields) => financeCall(token, id ?
 export const deleteFinanceInvoice = (token, id) => financeCall(token, `invoices/${id}`, { method: 'DELETE' })
 export const fetchFinanceDocuments = (token, invoiceId) => financeCall(token, `invoices/${invoiceId}/documents`)
 export const deleteFinanceDocument = (token, invoiceId, docId) => financeCall(token, `invoices/${invoiceId}/documents/${docId}`, { method: 'DELETE' })
-// Finance → Checks (printed on pre-printed check stock; signature + log on the server)
-export const fetchFinanceChecks = token => financeCall(token, 'checks')
-export const fetchFinanceCheckLog = token => financeCall(token, 'checks/log')
-export const createFinanceCheck = (token, fields) => financeCall(token, 'checks', { method: 'POST', body: fields })
-export const reprintFinanceCheck = (token, id) => financeCall(token, `checks/${id}/reprint`, { method: 'POST', body: {} })
-export const voidFinanceCheck = (token, id, reason) => financeCall(token, `checks/${id}/void`, { method: 'POST', body: { reason } })
-export const saveFinanceCheckSettings = (token, settings) => financeCall(token, 'checks/settings', { method: 'PATCH', body: settings })
-export const fetchFinanceCheckSignature = token => financeCall(token, 'checks/signature')
-export const uploadFinanceCheckSignature = (token, dataUrl) => financeCall(token, 'checks/signature', { method: 'POST', body: { dataUrl } })
-export const removeFinanceCheckSignature = token => financeCall(token, 'checks/signature', { method: 'DELETE' })
-export const fetchFinanceCheckBank = token => financeCall(token, 'checks/bank')
-export const saveFinanceCheckBank = (token, bank) => financeCall(token, 'checks/bank', { method: 'PATCH', body: bank })
-export const uploadFinanceMicrFont = (token, name, data) => financeCall(token, 'checks/micr-font', { method: 'POST', body: { name, data } })
-export const saveFinanceNextCheckNumber = (token, next) => financeCall(token, 'checks/next-number', { method: 'PATCH', body: { next } })
-export const fetchFinanceMicrFont = token => financeCall(token, 'checks/micr-font')
-export const removeFinanceMicrFont = token => financeCall(token, 'checks/micr-font', { method: 'DELETE' })
-export const fetchFinanceSheetBackground = token => financeCall(token, 'checks/sheet-background')
-export const uploadFinanceSheetBackground = (token, name, dataUrl) => financeCall(token, 'checks/sheet-background', { method: 'POST', body: { name, dataUrl } })
-export const removeFinanceSheetBackground = token => financeCall(token, 'checks/sheet-background', { method: 'DELETE' })
-export const emailFinanceCheck = (token, id, fields) => financeCall(token, `checks/${id}/email`, { method: 'POST', body: fields })
 
 export async function uploadFinanceDocument(token, invoiceId, file, docType, docLabel) {
   try {
@@ -2898,6 +2921,25 @@ export async function postOnboardingPacket(token, employeeRowId, packetId, actio
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
     return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
+// Signed packet: every answer + signature (each look is logged on the server).
+export async function fetchOnboardingReview(token, employeeRowId, packetId) {
+  try {
+    const res = await fetch(`${API_BASE}/timeclock-employees/${encodeURIComponent(employeeRowId)}/onboarding/${packetId}/review`, { headers: authHeaders(token), cache: 'no-store' })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
+// One uploaded photo/PDF from a signed packet → { ok, blob }
+export async function fetchOnboardingFile(token, employeeRowId, packetId, fileId) {
+  try {
+    const res = await fetch(`${API_BASE}/timeclock-employees/${encodeURIComponent(employeeRowId)}/onboarding/${packetId}/file/${fileId}`, { headers: authHeaders(token), cache: 'no-store' })
+    if (!res.ok) { const data = await safeJson(res); return { ok: false, error: data?.error || `HTTP ${res.status}` } }
+    return { ok: true, blob: await res.blob() }
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
@@ -2982,3 +3024,34 @@ export async function signOutStaffPortal(token, employeeRowId) {
     return data
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
+
+// ── Availability (availability.php) — its own section, no pay data ──
+async function availabilityCall(token, path, { method = 'GET', body } = {}) {
+  try {
+    const res = await fetch(`${API_BASE}/availability/${path}`, { method, headers: authHeaders(token), body: body ? JSON.stringify(body) : undefined })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+export const fetchMyAvailability = token => availabilityCall(token, 'me')
+export const saveMyAvailability = (token, body) => availabilityCall(token, 'me', { method: 'POST', body })
+export const addMyAvailabilityException = (token, body) => availabilityCall(token, 'me/exceptions', { method: 'POST', body })
+export const fetchTeamAvailability = (token, { dept = '', from = '', to = '' } = {}) =>
+  availabilityCall(token, `team?${new URLSearchParams({ dept, from, to })}`)
+export const savePersonAvailability = (token, key, body) => availabilityCall(token, `people/${encodeURIComponent(key)}`, { method: 'POST', body })
+export const addPersonAvailabilityException = (token, key, body) => availabilityCall(token, `people/${encodeURIComponent(key)}/exceptions`, { method: 'POST', body })
+export const deleteAvailabilityException = (token, id) => availabilityCall(token, `exceptions/${id}`, { method: 'DELETE' })
+export const fetchMyAvailabilityHistory = token => availabilityCall(token, 'me/history')
+export const fetchPersonAvailabilityHistory = (token, key) => availabilityCall(token, `people/${encodeURIComponent(key)}/history`)
+export const fetchMyAvailabilityShifts = (token, from, to) => availabilityCall(token, `me/shifts?${new URLSearchParams({ from, to })}`)
+export const fetchTeamShifts = (token, from, to) => availabilityCall(token, `team-shifts?${new URLSearchParams({ from, to })}`)
+export const fetchMyAvailabilityMessages = token => availabilityCall(token, 'me/messages')
+export const sendMyAvailabilityMessage = (token, body) => availabilityCall(token, 'me/messages', { method: 'POST', body: { body } })
+export const fetchPersonAvailabilityMessages = (token, key) => availabilityCall(token, `people/${encodeURIComponent(key)}/messages`)
+export const sendPersonAvailabilityMessage = (token, key, body) => availabilityCall(token, `people/${encodeURIComponent(key)}/messages`, { method: 'POST', body: { body } })
+// Shift pickups: ask one coworker → they say yes → a manager approves.
+export const fetchShiftPickups = token => availabilityCall(token, 'pickups')
+export const fetchPickupCandidates = (token, scheduleId) => availabilityCall(token, `pickups/candidates?${new URLSearchParams({ scheduleId })}`)
+export const askCoworkerPickup = (token, body) => availabilityCall(token, 'pickups', { method: 'POST', body })
+export const shiftPickupAction = (token, id, action, note = '') => availabilityCall(token, `pickups/${id}/${action}`, { method: 'POST', body: { note } })

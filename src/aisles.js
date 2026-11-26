@@ -1,5 +1,6 @@
 // Shared helpers for Inventory → Aisles (the defined store aisles / warehouse
 // racks that Product Locations are picked or scanned from).
+import { parseSideSection, isAreaCode } from './aisleMap.js'
 
 export const AISLE_TYPES = [
   { id: 'STORE', title: 'Store aisles', one: 'aisle', section: 'Section', shelf: 'Shelf' },
@@ -10,10 +11,12 @@ export const aisleTypeOf = id => AISLE_TYPES.find(t => t.id === id) || AISLE_TYP
 // Same rule as the API: uppercase, no spaces.
 export const normalizeAisleCode = code => String(code || '').toUpperCase().replace(/\s+/g, '')
 
-// A scanned value → the defined aisle it names, or an error message.
-// Labels encode just the code (e.g. "A01"); an "AISLE:" / "AISLE-" prefix is tolerated.
+// A scanned value → the defined aisle it names (+ the section, for a section strip), or an error message.
+// Aisle labels encode just the code (e.g. "A01"); an "AISLE:" / "AISLE-" prefix is tolerated.
+// Section strips encode "CODE/SECTION" (e.g. "2/R4" = aisle 2, right side, section 4).
 export function resolveAisleScan(aisles, raw, type) {
-  const code = normalizeAisleCode(raw).replace(/^AISLE[:-]/, '')
+  const full = normalizeAisleCode(raw).replace(/^AISLE[:-]/, '')
+  const [code, secPart] = full.split('/')
   if (!code) return { error: 'Nothing was scanned.' }
   const hit = aisles.find(a => a.code === code)
   if (!hit) return { error: `“${String(raw).trim()}” is not a defined aisle code. Scan an aisle label from Inventory → Aisles, or pick from the list.` }
@@ -21,7 +24,61 @@ export function resolveAisleScan(aisles, raw, type) {
   if (type && hit.location_type !== type) {
     return { error: `${hit.code} is a ${hit.location_type === 'STORE' ? 'store aisle' : 'warehouse rack'}, not a ${type === 'STORE' ? 'store aisle' : 'warehouse rack'}.` }
   }
+  if (secPart) {
+    const sec = (hit.sections || []).find(x => x.toUpperCase() === secPart)
+    if (!sec) return { error: `Section ${secPart} is not defined for aisle ${hit.code}.` }
+    return { aisle: hit, section: sec }
+  }
   return { aisle: hit }
+}
+
+// True when a scanned value looks like an aisle label or a section strip of a defined aisle.
+export function isAisleScan(aisles, raw) {
+  const code = normalizeAisleCode(raw).replace(/^AISLE[:-]/, '').split('/')[0]
+  return !!code && (aisles || []).some(a => a.code === code)
+}
+
+// "R4" → "Right · Section 4"; other section names are shown as they are.
+export const sectionText = sec => parseSideSection(sec)?.text || (/^\d{1,2}$/.test(String(sec || '').trim()) ? `Section ${Number(sec)}` : sec)
+
+// Section strips for the shelf edge: one strip per section (8 per US Letter page, cut along the dashed lines).
+// Each strip: AISLE n · LEFT/RIGHT · SECTION k + a Code 128 of "CODE/SECTION" that the scanner understands.
+export async function printSectionStrips(aisle) {
+  const tab = window.open('', '_blank')
+  if (tab) tab.document.write('<p style="font-family:sans-serif">Preparing section strips…</p>')
+  try {
+    const [{ jsPDF }, barcodeMod] = await Promise.all([import('jspdf'), import('jsbarcode')])
+    const JsBarcode = barcodeMod.default || barcodeMod
+    const doc = new jsPDF({ unit: 'in', format: 'letter', orientation: 'portrait' })
+    const sections = aisle.sections || []
+    const H = 11 / 8
+    sections.forEach((sec, i) => {
+      if (i > 0 && i % 8 === 0) doc.addPage()
+      const top = (i % 8) * H
+      if (i % 8) { doc.setLineDashPattern([0.08, 0.08], 0); doc.setDrawColor(160); doc.line(0.3, top, 8.2, top); doc.setLineDashPattern([], 0) }
+      const p = parseSideSection(sec)
+      doc.setFillColor(5, 71, 55); doc.roundedRect(0.4, top + 0.2, 1.3, H - 0.4, 0.12, 0.12, 'F')
+      doc.setTextColor(255); doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9); doc.text(isAreaCode(aisle.code) ? 'AREA' : 'AISLE', 1.05, top + 0.45, { align: 'center' })
+      doc.setFontSize(aisle.code.length > 3 ? 22 : 34); doc.text(aisle.code, 1.05, top + 0.98, { align: 'center' })
+      doc.setTextColor(20)
+      doc.setFontSize(22); doc.text(p ? (p.side === 'L' ? 'LEFT' : 'RIGHT') : 'SECTION', 1.95, top + 0.62)
+      doc.setFontSize(p ? 40 : 30); doc.text(p ? String(p.n) : sec, 1.95, top + 1.12)
+      if (p) { doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.setTextColor(90); doc.text('SECTION', 2.75, top + 1.1) }
+      const canvas = document.createElement('canvas')
+      JsBarcode(canvas, `${aisle.code}/${sec}`, { format: 'CODE128', displayValue: false, margin: 0, height: 70, width: 2 })
+      const ratio = canvas.width / canvas.height, bh = 0.72, bw = Math.min(3.9, bh * ratio)
+      doc.addImage(canvas.toDataURL('image/png'), 'PNG', 8.05 - bw, top + 0.24, bw, bh)
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(110)
+      doc.text(`${aisle.code}/${sec}`, 8.05 - bw / 2, top + 1.15, { align: 'center' })
+    })
+    const url = doc.output('bloburl')
+    if (tab) tab.location.href = url
+    else window.open(url, '_blank')
+  } catch (e) {
+    if (tab) tab.close()
+    alert(e.message || 'Could not build the section strips.')
+  }
 }
 
 export const aisleLabel = a => (a.name ? `${a.code} — ${a.name}` : a.code)
@@ -75,4 +132,31 @@ export async function printAisleLabels(aisles) {
     if (tab) tab.close()
     alert(e.message || 'Could not build the aisle labels.')
   }
+}
+
+// Zebra shelf-edge labels (2.25 × 1.25 in, same printer as Shelf Labels) for an aisle / area:
+// one aisle label (scans as "4") and/or one label per section (scans as "4/R3"). Shape = Shelf Labels "sign".
+export function locationLabelSigns(aisle, { aisleLabel = true, sections = true } = {}) {
+  const area = isAreaCode(aisle.code)
+  const unit = area ? 'AREA' : (aisle.location_type === 'WAREHOUSE' ? 'RACK' : 'AISLE')
+  const base = { priceStyle: 'location', unit, brand: aisle.code, productId: `loc-${aisle.id}`, itemCode: '' }
+  const out = []
+  if (aisleLabel) {
+    out.push({ ...base, subtitle: area ? (aisle.name || '') : (aisle.name && !/^aisle\s*\d+$/i.test(aisle.name) ? aisle.name : ''), price: '', upc: aisle.code,
+      title: aisle.name ? `${aisle.code} — ${aisle.name}` : `${unit} ${aisle.code}` })
+  }
+  if (sections) {
+    for (const sec of aisle.sections || []) {
+      const p = parseSideSection(sec)
+      const n = p ? p.n : /^\d{1,2}$/.test(sec) ? Number(sec) : null
+      out.push({
+        ...base,
+        subtitle: p ? (p.side === 'L' ? 'LEFT' : 'RIGHT') : area ? (aisle.name || '') : '',
+        price: n ? `SECTION ${n}` : String(sec).toUpperCase(),
+        upc: `${aisle.code}/${sec}`,
+        title: `${unit} ${aisle.code} · ${sectionText(sec)}`,
+      })
+    }
+  }
+  return out
 }

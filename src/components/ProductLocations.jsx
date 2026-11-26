@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchProductLocations, saveProductLocation, deleteProductLocation, fetchAisles } from '../api.js'
-import { aisleLabel, resolveAisleScan } from '../aisles.js'
+import { aisleLabel, resolveAisleScan, sectionText } from '../aisles.js'
 import BarcodeScanner from './BarcodeScanner.jsx'
 
 // Where a product physically sits — any number of STORE and WAREHOUSE spots
@@ -32,7 +32,7 @@ function locationTitle(loc) {
   const f = typeOf(loc.location_type).fields
   return [
     loc.aisle_name ? `${loc.aisle} — ${loc.aisle_name}` : `${f.aisle} ${loc.aisle}`,
-    loc.section ? `${f.section} ${loc.section}` : '',
+    loc.section ? (sectionText(loc.section) !== loc.section ? sectionText(loc.section) : `${f.section} ${loc.section}`) : '',
     loc.shelf ? `${f.shelf} ${loc.shelf}` : '',
   ].filter(Boolean).join(' · ')
 }
@@ -121,8 +121,9 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
     const r = resolveAisleScan(list, code, form.location_type)
     if (r.error) { setScanNote(''); setError(r.error); return }
     setError('')
-    setScanNote(`Scanned ${aisleLabel(r.aisle)}`)
+    setScanNote(`Scanned ${aisleLabel(r.aisle)}${r.section ? ` · ${sectionText(r.section)}` : ''}`)
     chooseAisle(String(r.aisle.id))
+    if (r.section) setForm(f => ({ ...f, section: r.section }))
   }
 
   async function submit(e) {
@@ -185,7 +186,7 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
               <span>{t.fields.section}</span>
               <select className="inv-input" value={form.section} onChange={e => set('section', e.target.value)}>
                 <option value="">—</option>
-                {chosen.sections.map(s => <option key={s} value={s}>{s}</option>)}
+                {chosen.sections.map(s => <option key={s} value={s}>{sectionText(s)}</option>)}
               </select>
             </label>
           )}

@@ -59,6 +59,9 @@ export function codeKeys(...values) {
 
 export function isExactMatch(p, code) {
   const want = codeKeys(code)
+  // The server found it through a Markt POS mapped UPC (an alternate barcode
+  // of this product) — that's the scanned item even though p.upc differs.
+  if (p.matched_alias_upc && want.has(String(p.matched_alias_upc).trim().toLowerCase())) return true
   for (const k of codeKeys(p.upc, p.upc_digits, p.item_code, p.plu)) if (want.has(k)) return true
   return false
 }
@@ -78,7 +81,10 @@ export function lookupTerms(code) {
 // Code (or name) → { exact: products whose UPC/item code/PLU match, list: every
 // search hit, ok: false when every request failed }.
 export async function lookupProducts(token, code, limit = 10) {
-  const results = await Promise.all(lookupTerms(code).map(term => fetchInventoryProducts(token, { search: term, limit }).catch(() => null)))
+  // posLookup: a barcode the mirror doesn't know yet (new product or mapped UPC
+  // not synced) is asked of Markt POS live — the server only does it for
+  // all-digit 8/12/13/14 codes with no local hit.
+  const results = await Promise.all(lookupTerms(code).map(term => fetchInventoryProducts(token, { search: term, limit, posLookup: true }).catch(() => null)))
   const byId = new Map()
   results.forEach(r => (r?.ok ? r.products || [] : []).forEach(p => byId.set(p.id, p)))
   const list = [...byId.values()]

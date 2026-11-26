@@ -401,6 +401,42 @@ function designCenter(sign, opts, size, measure) {
   return ops
 }
 
+// Location label (Inventory → Aisles, 2026-11-24): stuck on the shelf edge so floor staff can scan it in Scan to locate.
+// sign = { priceStyle: 'location', unit: 'AISLE' | 'AREA', brand: code, subtitle: 'RIGHT' / area name, price: 'SECTION 3' or '',
+//          upc: scan value ('4/R3' or '4'), title: readable text }. Travels through print stations like any label.
+function designLocation(sign, _opts, size, measure) {
+  const { w: W, h: H } = size
+  const m = 4.5
+  const ops = []
+  const WHITE = [255, 255, 255]
+  const text = (t, x, y, s, bold = true, color = BLACK) => ops.push({ type: 'text', text: t, x, y, size: s, bold, color })
+  // the black box: AISLE / AREA + the code
+  const bx = m, by = m, bw = 46, bh = 46
+  ops.push({ type: 'rect', x: bx, y: by, w: bw, h: bh })
+  const unit = (sign.unit || 'AISLE').toUpperCase()
+  const us = shrink(unit, bw - 6, 7, 5, true, measure)
+  text(unit, bx + (bw - measure(unit, us, true)) / 2, by + 10, us, true, WHITE)
+  const code = String(sign.brand || '').toUpperCase()
+  const cs = shrink(code, bw - 6, 28, 10, true, measure)
+  text(code, bx + (bw - measure(code, cs, true)) / 2, by + bh - 8, cs, true, WHITE)
+  // right of the box: side / area name, then the section
+  const x0 = bx + bw + 5, rw = W - m - x0
+  const line1 = String(sign.subtitle || '').toUpperCase()
+  const line2 = String(sign.price || '').toUpperCase()
+  if (line1) { const s = shrink(line1, rw, 13, 6, true, measure); text(ellipsize(line1, rw, s, true, measure), x0, by + (line2 ? 17 : 28), s) }
+  if (line2) { const s = shrink(line2, rw, 16, 7, true, measure); text(line2, x0, by + 40, s) }
+  // the barcode the scanner reads (CODE/SECTION)
+  const bc = labelBarcode(sign.upc)
+  if (bc) {
+    const digitsY = H - m, barBottom = digitsY - 6.5, barTop = by + bh + 4
+    const barW = Math.min(W - 2 * m, bc.modules.length * 1.6)
+    ops.push({ type: 'barcode', modules: bc.modules, x: (W - barW) / 2, y: barTop, w: barW, h: barBottom - barTop })
+    const t = String(sign.upc)
+    text(t, (W - measure(t, 6, false)) / 2, digitsY, 6, false)
+  }
+  return ops
+}
+
 export const LABEL_DESIGNS = {
   right: { id: 'right', label: 'A · Price on the right', render: designPriceRight },
   top: { id: 'top', label: 'B · Name on top', render: designNameTop },
@@ -411,6 +447,7 @@ export const DEFAULT_LABEL_DESIGN = 'right'
 // One label → ops in label points.
 export function computeLabel(sign, opts, env, sizeId = DEFAULT_LABEL_SIZE) {
   const size = LABEL_SIZES[sizeId] || LABEL_SIZES[DEFAULT_LABEL_SIZE]
+  if (sign?.priceStyle === 'location') return designLocation(sign, opts, size, (t, s, bold) => env.measure(String(t), s, bold))
   const design = LABEL_DESIGNS[opts?.design] || LABEL_DESIGNS[DEFAULT_LABEL_DESIGN]
   const o = normalizeLabelOptions(opts)
   return design.render(sign, o, size, (t, s, bold) => env.measure(String(t), s, bold))

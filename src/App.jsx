@@ -133,6 +133,7 @@ const DEFAULT_CONFIG = {
         { id: 'timeClock.employeeDocuments', label: 'View and attach employee documents (resume, SSN copy, ID…)' },
         { id: 'timeClock.staffLogins', label: "See own department staff's portal sign-ins" },
         { id: 'timeClock.onboardingForms', label: 'Send employee forms (W-4, application…) by private link' },
+        { id: 'timeClock.emailEmployees', label: 'Email employees from their profile panel' },
         { id: 'timeClock.postSchedule', label: 'Post/edit schedule (legacy - see schedule permissions below)' },
         { id: 'timeClock.scheduleManageOwn', label: 'Manage schedule for own department' },
         { id: 'timeClock.scheduleViewAll', label: 'View schedules for all departments' },
@@ -242,6 +243,24 @@ const DEFAULT_CONFIG = {
       ],
     },
     {
+      id: 'availability',
+      label: 'Schedule (shifts & availability)',
+      permissions: [
+        { id: 'availability.viewSection', label: 'Show Schedule in the menu (own shifts) and set your own availability' },
+        { id: 'availability.pinSignIn', label: 'Also show Schedule when signed in with a 5-digit PIN (off = email sign-in only)' },
+        { id: 'availability.viewTeam', label: 'See your own department’s availability' },
+        { id: 'availability.viewAll', label: 'See every department’s availability' },
+        { id: 'availability.editOthers', label: 'Change other people’s availability (in the departments you can see)' },
+        { id: 'availability.messageTeam', label: 'Send messages to people about their schedule (in the departments you can see)' },
+        { id: 'availability.viewHistory', label: 'See other people’s change history (in the departments you can see)' },
+        { id: 'availability.messageManager', label: 'Reply to messages from managers (off = can read them only)' },
+        { id: 'availability.viewTeamShifts', label: 'See coworkers’ shifts in My schedule (own department, no pay)' },
+        { id: 'availability.requestDayOff', label: 'Request days off from My schedule' },
+        { id: 'availability.askCoworker', label: 'Ask a coworker to pick up a shift (they say yes, then a manager approves)' },
+        { id: 'availability.approvePickups', label: 'Approve shift pickups between coworkers (in the departments you can see)' },
+      ],
+    },
+    {
       id: 'finance',
       label: 'Finance',
       permissions: [
@@ -249,7 +268,6 @@ const DEFAULT_CONFIG = {
         { id: 'finance.viewTotals', label: 'See the amount cards (Overdue, Due This Week, Upcoming, Total Unpaid)' },
         { id: 'finance.edit', label: 'Add and edit vendor invoices in Finance' },
         { id: 'finance.delete', label: 'Remove vendor invoices from Finance' },
-        { id: 'finance.signChecks', label: 'Print SIGNED checks (specimen signature) and upload/replace the signature — every signed check is logged' },
       ],
     },
     {
@@ -598,6 +616,25 @@ function normalizeRolePermissions(roles) {
     if (!role._financeTotalsSeeded && permissions.has('finance.viewSection')) {
       permissions.add('finance.viewTotals')
     }
+    // Availability (new section, 2026-11-23): everyone can set their own;
+    // leads see their department, managers see all and can edit. Once only —
+    // must match availabilityPerm() in availability.php.
+    if (!role._availabilitySeeded) {
+      permissions.add('availability.viewSection')
+      if (['admin_manager', 'store_manager', 'department_lead'].includes(role.id)) permissions.add('availability.viewTeam')
+      if (['admin_manager', 'store_manager'].includes(role.id)) ['availability.viewAll', 'availability.editOthers'].forEach(p => permissions.add(p))
+    }
+    // Availability second batch (2026-11-23): messages, history, coworkers' shifts,
+    // day off. Once only — must match availabilityPerm() in availability.php.
+    if (!role._availability2Seeded) {
+      ['availability.messageManager', 'availability.viewTeamShifts', 'availability.requestDayOff'].forEach(p => permissions.add(p))
+      if (['admin_manager', 'store_manager', 'department_lead'].includes(role.id)) ['availability.messageTeam', 'availability.viewHistory'].forEach(p => permissions.add(p))
+    }
+    // Availability third batch (2026-11-23): shift pickups between coworkers.
+    if (!role._availability3Seeded) {
+      permissions.add('availability.askCoworker')
+      if (['admin_manager', 'store_manager', 'department_lead'].includes(role.id)) permissions.add('availability.approvePickups')
+    }
     // Online Orders now has its own "Show in menu" toggle (previously
     // visibility was derived from the view permissions alone, with no way
     // to hide/show the section independently). Backfill once so existing
@@ -608,7 +645,7 @@ function normalizeRolePermissions(roles) {
         permissions.add('onlineOrders.viewSection')
       }
     }
-    return { ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true }
+    return { ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true }
   })
 }
 

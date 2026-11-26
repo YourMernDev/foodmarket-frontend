@@ -1062,6 +1062,22 @@ function ClockEmployeePicker({ clockEmployees, accountId, value, onChange }) {
 
 function EmployeeEditor({ employee, departments, roles, frontEndRoles = [], clockEmployees = [], onChange, onDelete, isOnly, onConfirmDelete, onSave, token }) {
   const [expanded, setExpanded] = useState(false)
+  const [sendingPasswordLink, setSendingPasswordLink] = useState(false)
+  const [passwordLinkNotice, setPasswordLinkNotice] = useState('')
+  const [passwordLinkError, setPasswordLinkError] = useState('')
+  async function sendPasswordLink() {
+    setSendingPasswordLink(true); setPasswordLinkNotice(''); setPasswordLinkError('')
+    try {
+      const res = await fetch(`${API_BASE}/employees/${encodeURIComponent(employee.id)}/password-link`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ email: employee.email }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not send the password link.')
+      setPasswordLinkNotice(`Password link sent to ${data.email}. Expires in one hour.`)
+    } catch (err) { setPasswordLinkError(err.message || 'Could not connect. Please try again.') }
+    finally { setSendingPasswordLink(false) }
+  }
   // clockRowId is only set once the dropdown is changed; until then show the saved link.
   const linkedClockRowId = employee.clockRowId !== undefined
     ? employee.clockRowId
@@ -1113,7 +1129,15 @@ function EmployeeEditor({ employee, departments, roles, frontEndRoles = [], cloc
 
             <div>
               <label className="form-label">Password</label>
-              <PasswordInput value={employee.password || ''} onChange={v => onChange({ ...employee, password: v })} isExisting={!employee.password && (employee._existing || employee.hasPassword)} />
+              <PasswordInput value={employee.password || ''} onChange={v => onChange({ ...employee, password: v })} isExisting={!employee.password && !!employee.hasPassword} />
+              <div className="employee-password-link">
+                <button type="button" className="settings-secondary-btn" disabled={sendingPasswordLink || !employee._existing || !employee.email || employee.active === false || !!employee.password} onClick={sendPasswordLink}>
+                  {sendingPasswordLink ? 'Sending…' : employee.hasPassword ? 'Send reset password link' : 'Send create password link'}
+                </button>
+                <small>{employee._existing ? 'Emails a private link to the saved employee email. Save any email changes first.' : 'Save this employee first, then send a link so they can choose their password.'}</small>
+                {passwordLinkNotice && <span role="status">{passwordLinkNotice}</span>}
+                {passwordLinkError && <span role="alert" className="password-link-error">{passwordLinkError}</span>}
+              </div>
             </div>
 
             {/* Links this account to its clock number (clock-number keypad on front end devices). */}
@@ -3542,7 +3566,7 @@ export default function SettingsTab({ config, onSave, token }) {
         return
       }
 
-      if (isNew || emp.password) {
+      if (emp.password) {
         const pw = emp.password || ''
         if (pw.length < 8) { setError(`Password for "${employeeName}" must be at least 8 characters.`); return }
         if (!/[A-Z]/.test(pw)) { setError(`Password for "${employeeName}" needs an uppercase letter.`); return }

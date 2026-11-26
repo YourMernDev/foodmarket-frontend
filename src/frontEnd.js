@@ -25,6 +25,9 @@ export const IS_LABEL_STATION_URL = new RegExp(`^${BASE_PATTERN}/labels(/|$)`).t
 export const EMPLOYEE_FORMS_PATTERN = new RegExp(`^${BASE_PATTERN}/forms/([A-Za-z0-9_-]+)/?$`)
 export const IS_EMPLOYEE_FORMS_URL = EMPLOYEE_FORMS_PATTERN.test(window.location.pathname)
 
+// /password/#<token>: choosing a password from an emailed link (PasswordLinkPage.jsx), no sign-in.
+export const IS_PASSWORD_LINK_URL = new RegExp(`^${BASE_PATTERN}/password/?$`).test(window.location.pathname)
+
 export function goToFrontEnd() {
   window.location.replace(`${FRONT_END_BASE}/`)
 }

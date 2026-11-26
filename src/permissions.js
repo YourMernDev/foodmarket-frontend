@@ -15,16 +15,34 @@ export function getPermissions(config, session) {
   // Level applies (see index.php frontEndSessionPerms); their access level doesn't.
   const frontEnd = !!session?.frontEnd
   const permissions = frontEnd ? (getFrontEndRole(config, session)?.permissions || []) : (role?.permissions || [])
+  const all = permissions.includes('*')
+  // 5-digit PIN sign-in: all of Schedule is hidden unless the access level has
+  // "Also show Schedule when signed in with a 5-digit PIN" (matches availability.php).
+  const scheduleBlocked = !frontEnd && !all && isPinSession(session) && !permissions.includes('availability.pinSignIn')
+  const allowed = permission => {
+    if (scheduleBlocked && permission.startsWith('availability.')) return false
+    return all || permissions.includes(permission)
+  }
   return {
     role,
     permissions,
     frontEnd,
-    has(permission) {
-      return permissions.includes('*') || permissions.includes(permission)
-    },
+    has: allowed,
     any(list) {
-      return permissions.includes('*') || list.some(permission => permissions.includes(permission))
+      return list.some(allowed)
     },
+  }
+}
+
+// True when the session token came from a 5-digit PIN sign-in (server sets claim pin=1).
+export function isPinSession(session) {
+  try {
+    const part = String(session?.token || '').split('.')[1]
+    if (!part) return false
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '='))
+    return !!JSON.parse(json).pin
+  } catch {
+    return false
   }
 }
 
