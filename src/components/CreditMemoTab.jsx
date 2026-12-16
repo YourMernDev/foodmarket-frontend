@@ -10,7 +10,7 @@ import {
   fetchVouchers, fetchVoucher, fetchVoucherPrintData, saveVoucher, saveVoucherLayout, updateVoucher, voidVoucher, redeemVoucher,
   fetchVoucherReports, fetchVoucherOrganizationSummary, downloadVoucherReportsCsv, viewVoucherReceipt,
   fetchInventoryVendors, fetchInventoryProducts,
-  fetchWastageEntries, updateWastageEntryVendor, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
+  fetchWastageEntries, updateWastageEntryVendor, updateWastageEntryReceiving, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
 } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
 import DataTable, { useTableColumns, useTableSort } from './DataTable.jsx'
@@ -578,8 +578,9 @@ function ItemsTable({ items, setItems }) {
 
 // ─── Vendor Credit Form ───────────────────────────────────────────────────────
 
-function todayValue() {
-  return new Date().toISOString().slice(0, 10)
+function todayValue(d = new Date()) {
+  // Local date: toISOString() is UTC, which is already tomorrow after 7 PM Eastern.
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 function formatDisplayDate(val) {
@@ -1334,10 +1335,52 @@ function DailyReturnStatusBadge({ row }) {
 
 // Where a Daily Return row's unit cost came from (server: annotateDailyReturnInventoryCosts).
 const DAILY_RETURN_COST_SOURCES = {
+  RECEIVING_INVOICE_COST: 'Cost on that invoice',
   INVENTORY_VENDOR_COST: 'Vendor receiving cost',
   REMEMBERED_COST: 'Last cost used for this vendor',
   POS_VENDOR_COST: 'POS cost for this vendor',
   INVENTORY_PRODUCT_COST: 'Inventory product cost',
+}
+
+function dailyReturnDateUS(v) {
+  const m = String(v || '').slice(0, 10).match(/^(d{4})-(d{2})-(d{2})$/)
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : (v || '')
+}
+
+function receivingSourceLabel(src) {
+  return [
+    src.invoice_number ? `Inv #${src.invoice_number}` : 'Invoice (no #)',
+    src.vendor_name || null,
+    src.received_date ? `received ${dailyReturnDateUS(src.received_date)}` : null,
+    Number(src.cost_per_unit) > 0 ? `${dailyReturnMoney(src.cost_per_unit)}/unit` : null,
+  ].filter(Boolean).join(' · ')
+}
+
+// "Came from": the received invoice (Inventory → Receive Invoice) this item arrived on.
+// The server suggests the newest receipt on or before the day it was logged; Office can
+// pick another receipt or say it isn't from an invoice. Picking one also sets the vendor.
+function DailyReturnInvoicePicker({ row, saving, onPick }) {
+  const sources = row.receiving_sources || []
+  const linked = row.receiving_source
+  const value = linked ? String(linked.line_id) : (Number(row.receiving_line_id) === 0 && row.receiving_line_id !== null && row.receiving_line_id !== undefined ? '0' : '')
+  if (row.processed_status === 'CREDITED') {
+    return linked ? <small className="cm-dr-came-from">Came from: {receivingSourceLabel(linked)}</small> : null
+  }
+  if (!sources.length && !linked) {
+    return row.matched_inventory_product_id
+      ? <small className="cm-dr-came-from muted">No received invoice on file for this item</small>
+      : null
+  }
+  return (
+    <label className="cm-dr-came-from">
+      <span>Came from{linked && Number(row.receiving_link_auto) === 1 ? ' (suggested)' : ''}:</span>
+      <select value={value} disabled={saving} onChange={e => onPick(row.id, e.target.value === '' ? null : Number(e.target.value))}>
+        {!value && <option value="">Pick the invoice…</option>}
+        {sources.map(src => <option key={src.line_id} value={String(src.line_id)}>{receivingSourceLabel(src)}</option>)}
+        <option value="0">Not from a received invoice</option>
+      </select>
+    </label>
+  )
 }
 
 function DailyReturnVendorPicker({ row, posVendors, vendorsLoading, vendorsError, saving, onAssign }) {
@@ -1376,6 +1419,11 @@ function DailyReturnVendorPicker({ row, posVendors, vendorsLoading, vendorsError
 // Rows imported from the historical Daily Return Excel carry the sheet's own
 // Cost Price in unit_price — that is the cost recorded at the time, so it is
 // used ahead of today's Inventory cost. Native rows never use unit_price here.
+function dailyReturnInvoiceNumber(row) {
+  if (row.import_details) return (row.import_details.invoice || '').trim()
+  return (row.receiving_source?.invoice_number || '').trim()
+}
+
 function importedSheetCost(row) {
   return row.import_details && Number(row.unit_price) > 0 ? Number(row.unit_price) : null
 }
@@ -1479,7 +1527,7 @@ function ImportedSheetDetails({ details }) {
   )
 }
 
-function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSelectable, posVendors, vendorsLoading, vendorsError, savingVendorId, onAssignVendor, onViewImage, manualCosts, onManualCostChange, extraActions }) {
+function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSelectable, posVendors, vendorsLoading, vendorsError, savingVendorId, onAssignVendor, onPickInvoice, onViewImage, manualCosts, onManualCostChange, extraActions }) {
   const [openSheetIds, setOpenSheetIds] = useState(() => new Set())
   function toggleSheet(id) {
     setOpenSheetIds(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
@@ -1546,6 +1594,7 @@ function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSe
                           saving={savingVendorId === row.id}
                           onAssign={onAssignVendor}
                         />}
+                    {!sheet && <DailyReturnInvoicePicker row={row} saving={savingVendorId === row.id} onPick={onPickInvoice} />}
                     {sheet && !row.vendor_name && sheet.original_vendor && (
                       <small className="cm-dr-sheet-vendor">Sheet vendor: {sheet.original_vendor}{sheet.vendor_suggestion ? ` (suggestion: ${sheet.vendor_suggestion})` : ''}</small>
                     )}
@@ -1741,6 +1790,23 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
 
   function clearSelection() { setSelectedIds(new Set()); setBanner('') }
 
+  async function pickInvoice(entryId, receivingLineId) {
+    if (receivingLineId === null) return
+    setSavingVendorId(entryId)
+    setBanner('')
+    try {
+      const updated = await updateWastageEntryReceiving(session.token, entryId, receivingLineId)
+      setEntries(prev => prev.map(e => e.id === entryId ? { ...e, ...updated } : e))
+      setManualCosts(prev => { const next = { ...prev }; delete next[entryId]; return next })
+      // The invoice can change the vendor, which can break a same-vendor selection.
+      setSelectedIds(prev => { const next = new Set(prev); next.delete(entryId); return next })
+    } catch (err) {
+      setBanner(err.message || 'Could not save the invoice.')
+    } finally {
+      setSavingVendorId(null)
+    }
+  }
+
   async function assignVendor(entryId, vendorId, vendorName) {
     if (vendorName && !vendorId) {
       setBanner('Select a vendor from the Inventory Vendors list.')
@@ -1793,14 +1859,16 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
         itemCode: e.inventory_item_code || null,
         source: Number(e.is_other) === 1 ? 'MANUAL' : 'INVENTORY_PRODUCT',
         priceSource: sheetCost ? 'IMPORTED_SHEET_COST' : inventoryCost ? e.inventory_cost_source : 'MANUAL_COST',
+        invoiceNumber: dailyReturnInvoiceNumber(e) || null,
         _autoFilled: true,
         _returnId: e.id,
       }
     })
-    // Imported rows carry the sheet's Invoice #; prefill the memo's invoice
-    // reference only when every selected row agrees on one (never guess).
-    const invoices = [...new Set(selected.map(e => (e.import_details?.invoice || '').trim()))]
-    const invoiceRef = invoices.length === 1 && invoices[0] ? invoices[0] : ''
+    // Invoice reference: the sheet's Invoice # on imported rows, or the received invoice
+    // each item came from. One invoice → that number; several (all from this vendor) →
+    // listed together. Left empty if any selected item has no invoice (never guess).
+    const invoices = [...new Set(selected.map(e => dailyReturnInvoiceNumber(e)))]
+    const invoiceRef = invoices.every(Boolean) ? invoices.join(', ').slice(0, 100) : ''
     setCreating(false)
     onCreateCreditMemo({
       vendorId: selected[0].vendor_id,
@@ -1897,6 +1965,7 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
           vendorsError={vendorsError}
           savingVendorId={savingVendorId}
           onAssignVendor={assignVendor}
+          onPickInvoice={pickInvoice}
           onViewImage={viewPhotos}
           manualCosts={manualCosts}
           onManualCostChange={(entryId, value) => setManualCosts(prev => ({ ...prev, [entryId]: value }))}
@@ -2144,11 +2213,11 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
   const load = useCallback(async () => {
     setLoading(true)
     let from = '', to = ''
-    if (filterRange === 'today') { from = to = new Date().toISOString().slice(0, 10) }
+    if (filterRange === 'today') { from = to = todayValue() }
     else if (filterRange === '7d') {
       const d = new Date(); d.setDate(d.getDate() - 6)
-      from = d.toISOString().slice(0, 10)
-      to   = new Date().toISOString().slice(0, 10)
+      from = todayValue(d)
+      to   = todayValue()
     }
     const [data, emailed] = await Promise.all([
       fetchCreditMemos(session?.token, { type: historyType, status: filterStatus, from, to }),

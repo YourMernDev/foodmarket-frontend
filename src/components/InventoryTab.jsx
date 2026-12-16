@@ -1,19 +1,28 @@
 import DateRangePicker from './DateRangePicker.jsx'
-import { useMemo, useState, useCallback, useEffect, useRef } from 'react'
+import { Fragment, useMemo, useState, useCallback, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import ConfirmModal from './ConfirmModal.jsx'
 import InventoryProducts from './InventoryProducts.jsx'
 import InventoryVendors from './InventoryVendors.jsx'
 import InventoryInvoices from './InventoryInvoices.jsx'
 import InventoryExpiration from './InventoryExpiration.jsx'
+import InventoryMeasurements from './InventoryMeasurements.jsx'
 import InventoryAisles from './InventoryAisles.jsx'
+import InventoryPriceChanges, { LowMarginReport } from './InventoryPriceChanges.jsx'
+import VendorPriceCompare from './VendorPriceCompare.jsx'
 import MeatInventory from './MeatInventory.jsx'
+import ReceivingVerify from './ReceivingVerify.jsx'
+import PosEntrySheet, { PosEntryQueue, openPosEntryTab } from './PosEntrySheet.jsx'
+import MissingItems from './MissingItems.jsx'
+import CaseLinks from './CaseLinks.jsx'
+import InventoryCount from './InventoryCount.jsx'
 import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUploadDialog.jsx'
 import { prepareDocumentFile, DOCUMENT_UPLOAD_HINT } from '../documentUpload.js'
-import { saveCreditMemo, fetchInventoryVendors, fetchInventoryDepartments, fetchInventoryProducts, createInventoryProduct, saveReceivingInvoice, uploadReceivingFile, extractReceivingInvoice, matchReceivingLines, fetchProductVendors, API_BASE } from '../api.js'
+import { saveCreditMemo, fetchReceivingInvoice, fetchInventoryVendors, fetchInventoryDepartments, fetchInventoryProducts, createInventoryProduct, saveReceivingInvoice, fetchReceivingDrafts, fetchReceivingDraft, saveReceivingDraft, deleteReceivingDraft, transferReceivingDraft, uploadReceivingFile, extractReceivingInvoice, matchReceivingLines, fetchProductVendors, API_BASE } from '../api.js'
 import { useRegisterGlobalSave } from '../globalSave.js'
 import { usePersistedView } from '../persistedView.js'
 import { dueFromTerms } from '../paymentTerms.js'
+import { openMarginListPdf } from '../marginListOpen.js'
 
 const STORAGE_KEY = 'orvion_inventory_prototype_v1'
 const INVOICE_TRACKER_VIEW_KEY = 'orvion_invoice_tracker_view_v1'
@@ -23,7 +32,16 @@ const DEFAULT_INVENTORY_WORKSPACES = [
   { id: 'inventory2', name: 'Inventory 2' },
 ]
 const PAYMENT_METHODS = ['Check', 'Zelle', 'ACH', 'Cash', 'Card', 'Other']
-const INVOICE_STATUS_OPTIONS = ['Received', 'Inventory In Process', 'Submitted for Admin Review', 'Submitted for Manager', 'Completed', 'Data Entry in Process', 'Waiting for pics', 'Ordered']
+// Line issue types for the ⋯ row on Receive Invoice (saved as text in issue_type, max 30 chars).
+// To add another kind later, add one line here — nothing else needs to change.
+const LINE_ISSUE_TYPES = [
+  ['Damage', 'Damaged'],
+  ['Expired', 'Expired'],
+  ['Partial damage', 'Partial damage'],
+  ['Missing', 'Missing (charged, not delivered)'],
+]
+
+const INVOICE_STATUS_OPTIONS = ['Draft', 'Received', 'Inventory In Process', 'Submitted for Admin Review', 'Submitted for Manager', 'Completed', 'Data Entry in Process', 'Waiting for pics', 'Ordered']
 const INVOICE_TRACKER_COLUMNS = [
   ['date', 'Date'],
   ['invoiceNumber', 'Invoice Number'],
@@ -71,7 +89,9 @@ function money(value) {
 }
 
 function today() {
-  return new Date().toISOString().slice(0, 10)
+  // Local date: toISOString() is UTC, which is already tomorrow after 7 PM Eastern.
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 function makeId(prefix) {
@@ -103,15 +123,63 @@ function calcMargin(retailPrice, costPerUnit) {
   return ((retail - cost) / retail) * 100
 }
 
+// Free cases (e.g. 10 paid + 1 free) add units but no cost, so the unit cost on
+// this invoice is what was paid ÷ every unit: 10 × $10 over 11 cases = $9.09 a case.
 function calcLine(line) {
   const casesReceived = Number(line.casesReceived || 0)
+  const freeCases = Math.max(0, Number(line.freeCases || 0))
   const caseCost = Number(line.caseCost || 0)
   const caseCount = Number(line.caseCount || 0)
-  const unitsReceived = casesReceived * caseCount
+  const unitsReceived = (casesReceived + freeCases) * caseCount
   const totalAmount = casesReceived * caseCost
-  const costPerUnit = caseCount ? caseCost / caseCount : 0
+  const listUnitCost = caseCount ? caseCost / caseCount : 0
+  const costPerUnit = unitsReceived > 0 ? totalAmount / unitsReceived : listUnitCost
   const marginPct = calcMargin(line.retailPrice, costPerUnit)
-  return { unitsReceived, totalAmount, costPerUnit, marginPct }
+  return { unitsReceived, totalAmount, costPerUnit, listUnitCost, freeCases, marginPct }
+}
+
+// Prices are shown in cents, so compare them in cents: $31 ÷ 12 = $2.5833 is the same
+// cost as Markt POS's stored $2.58 and must not be flagged as "changed".
+const sameCents = (a, b) => Math.round(Number(a || 0) * 100) === Math.round(Number(b || 0) * 100)
+
+// Free cases + a case cost that already has the free case taken out (e.g. Markt POS's
+// $27.27 instead of the invoice's $30.00) would take the free case off twice. Spot it:
+// the typed price per unit equals last time's cost (which already includes earlier free
+// goods), unless this vendor's last invoice really charged that same price before free.
+// Returns the invoice price to suggest, or null.
+function freeCasePriceCheck(line, calc, header) {
+  const cases = Number(line.casesReceived || 0)
+  const caseCost = Number(line.caseCost || 0)
+  if (line.freePriceOk || !(calc.freeCases > 0) || !(cases > 0) || !(caseCost > 0) || !(calc.listUnitCost > 0)) return null
+  if (!(Number(line.previousCost) > 0) || !sameCents(calc.listUnitCost, line.previousCost)) return null
+  const sameVendor = v => (header.vendorId && v.vendor_pos_id != null)
+    ? String(v.vendor_pos_id) === String(header.vendorId)
+    : String(v.vendor_name || '').trim().toLowerCase() === String(header.vendorName || '').trim().toLowerCase()
+  const last = (line.vendorPrices || []).find(sameVendor)
+  if (last && sameCents(last.unit_price, calc.listUnitCost)) return null
+  return Math.round(caseCost * (cases + calc.freeCases) / cases * 100) / 100
+}
+
+// Receive Invoice: the cheapest price another vendor charged for this item on a
+// received invoice (their latest one), next to this invoice's unit price.
+function OtherVendorPrice({ line, calc, header }) {
+  const sameVendor = v => (header.vendorId && v.vendor_pos_id != null)
+    ? String(v.vendor_pos_id) === String(header.vendorId)
+    : String(v.vendor_name || '').trim().toLowerCase() === String(header.vendorName || '').trim().toLowerCase()
+  const others = (line.vendorPrices || []).filter(v => !sameVendor(v))
+  if (!others.length) return null
+  const best = others.reduce((a, b) => (Number(b.unit_price) < Number(a.unit_price) ? b : a))
+  const mine = calc.listUnitCost
+  const diff = mine - Number(best.unit_price)
+  const cls = !mine ? '' : diff >= 0.005 ? 'inv-other-vendor dearer' : diff <= -0.005 ? 'inv-other-vendor cheaper' : 'inv-other-vendor'
+  const d = String(best.received_date || '').slice(0, 10).split('-')
+  return (
+    <span className={`ri-chip blue ${cls || 'inv-other-vendor'}`} title={others.map(v => `${v.vendor_name}: $${Number(v.unit_price).toFixed(2)}/unit ($${Number(v.case_cost).toFixed(2)} / ${Number(v.case_count)}) on #${v.invoice_number}`).join('\n')}>
+      {best.vendor_name} ${Number(best.unit_price).toFixed(2)}/unit{d.length === 3 ? ` (${d[1]}/${d[2]}/${d[0]})` : ''}
+      {mine > 0 && Math.abs(diff) >= 0.005 && (diff > 0 ? ` · this one is $${diff.toFixed(2)} more` : ` · this one is $${Math.abs(diff).toFixed(2)} less`)}
+      {others.length > 1 ? ` · +${others.length - 1} more` : ''}
+    </span>
+  )
 }
 
 // Units actually going on the shelf from this invoice line.
@@ -189,9 +257,9 @@ function Field({ label, children }) {
   )
 }
 
-function SmallButton({ children, onClick, tone = 'neutral', disabled }) {
+function SmallButton({ children, onClick, tone = 'neutral', disabled, 'aria-label': ariaLabel }) {
   return (
-    <button type="button" className={`inv-btn ${tone}`} onClick={onClick} disabled={disabled}>
+    <button type="button" className={`inv-btn ${tone}`} onClick={onClick} disabled={disabled} aria-label={ariaLabel}>
       {children}
     </button>
   )
@@ -203,10 +271,17 @@ function InventoryTabs({ active, onChange, only, hide = [] }) {
     ['vendors', 'Vendors'],
     ['receive', 'Receive Invoice'],
     ['invoices', 'Invoice Tracker'],
+    ['pos_entry', 'POS Entry'],
+    ['missing', 'Missing Items'],
+    ['case_links', 'Case Links'],
+    ['count', 'Count'],
     ['returns', 'Returns / Damage'],
     ['expiration', 'Expiration'],
+    ['measurements', 'Measurements'],
     ['aisles', 'Aisles'],
+    ['low_margin', 'Low Margin'],
     ['price_changes', 'Price Changes'],
+    ['vendor_prices', 'Vendor Prices'],
     ['sales', 'Sales'],
   ].filter(([id]) => (!only || only.includes(id)) && !hide.includes(id))
 
@@ -247,17 +322,21 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
   const canDeleteInvoices = adminOverride || access.has('inventory.invoices.delete')
   const canMarkPaid = adminOverride || access.has('inventory.invoices.markPaid')
   const canManageReturns = adminOverride || access.has('inventory.returns.manage')
-  const canApprovePrices = adminOverride || access.has('inventory.priceChanges.approve')
   const canCreateVendorCredit = adminOverride || access.has('creditMemo.vendor')
   const isOwner = access.role?.id === 'owner' || access.permissions?.includes('*')
   // Details-only access (e.g. cashiers): just Products + Expiration, no costs,
   // invoices or Inventory 2 — they can only save shipping size and expiration dates.
   const canEnterDetails = access.has('inventory.productDetails.enter')
   const detailsOnly = !adminOverride && !access.has('inventory.view') && canEnterDetails
-  const DETAILS_TABS = ['products', 'expiration']
+  const DETAILS_TABS = ['products', 'expiration', 'measurements']
   const canViewAisles = adminOverride || access.has('inventory.aisles.view') || access.has('inventory.aisles.manage')
   const canManageAisles = adminOverride || access.has('inventory.aisles.manage')
-  const shownActive = (detailsOnly && !DETAILS_TABS.includes(active)) || (active === 'aisles' && !canViewAisles) ? 'products' : active
+  // Same rule as invCountCanDo() / invCountCanEnter() in inventory-count.php (old-style manager
+  // departments included). POS Entry people get the count's "POS entry" list only.
+  const canCount = adminOverride || access.has('inventory.count.do') || access.has('inventory.count.manage') || access.has('inventory.posEntry') || dept === 'manager'
+  // Same toggles as pmCanView() in product-measurements.php (seeded in permissions.js).
+  const canMeasurements = adminOverride || access.has('inventory.measurements.view') || access.has('inventory.measurements.enter') || dept === 'manager'
+  const shownActive = (detailsOnly && !DETAILS_TABS.includes(active)) || (active === 'aisles' && !canViewAisles) || (active === 'count' && !canCount) || (active === 'measurements' && !canMeasurements) ? 'products' : active
 
   function save(next, msg) {
     setData(next)
@@ -272,8 +351,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
     const activeProducts = data.products.filter(p => p.active !== false).length
     const qohValue = data.products.reduce((sum, p) => sum + portalQoh(p) * Number(p.currentCost || 0), 0)
     const unpaid = data.invoices.filter(i => i.paymentStatus !== 'paid').reduce((sum, i) => sum + invoicePayable(i), 0)
-    const openChanges = data.priceChanges.filter(p => p.status === 'needs_review').length
-    return { activeProducts, qohValue, unpaid, openChanges }
+    return { activeProducts, qohValue, unpaid }
   }, [data])
 
   return (
@@ -308,10 +386,9 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         <div><span>Vendors</span><strong>{data.vendors.filter(v => v.active !== false).length}</strong></div>
         <div><span>Portal Value</span><strong>{money(stats.qohValue)}</strong></div>
         <div><span>Unpaid Invoices</span><strong>{money(stats.unpaid)}</strong></div>
-        <div><span>Price Reviews</span><strong>{stats.openChanges}</strong></div>
       </div>}
 
-      <InventoryTabs active={shownActive} onChange={setActive} only={detailsOnly ? DETAILS_TABS : null} hide={canViewAisles ? [] : ['aisles']} />
+      <InventoryTabs active={shownActive} onChange={setActive} only={detailsOnly ? DETAILS_TABS : null} hide={[...(canViewAisles ? [] : ['aisles']), ...(canCount ? [] : ['count']), ...(canMeasurements ? [] : ['measurements'])]} />
 
       {shownActive === 'products' && (
         <InventoryProducts session={session} access={access} adminOverride={adminOverride} limited={detailsOnly} />
@@ -320,7 +397,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         <InventoryVendors session={session} access={access} adminOverride={adminOverride} />
       )}
       {shownActive === 'receive' && (
-        <ReceiveInvoicePanel data={data} save={save} canReceive={canReceive} session={session} config={config} />
+        <ReceiveInvoicePanel data={data} save={save} canReceive={canReceive} session={session} config={config} onOpenMissing={() => setActive('missing')} />
       )}
       {shownActive === 'invoices' && (
         <InventoryInvoices session={session} access={access} adminOverride={adminOverride} config={config} />
@@ -343,10 +420,15 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
           canEdit={canManageProducts || canReceive || canManageReturns || canEnterDetails || access.has('settings.salesApi')}
         />
       )}
+      {shownActive === 'measurements' && <InventoryMeasurements session={session} />}
       {shownActive === 'aisles' && <InventoryAisles session={session} canManage={canManageAisles} />}
-      {shownActive === 'price_changes' && (
-        <PriceChangesPanel data={data} save={save} canApprove={canApprovePrices} />
-      )}
+      {shownActive === 'pos_entry' && <PosEntryQueue session={session} />}
+      {shownActive === 'missing' && <MissingItems session={session} />}
+      {shownActive === 'case_links' && <CaseLinks session={session} />}
+      {shownActive === 'count' && <InventoryCount session={session} />}
+      {shownActive === 'low_margin' && <LowMarginReport session={session} />}
+      {shownActive === 'price_changes' && <InventoryPriceChanges session={session} />}
+      {shownActive === 'vendor_prices' && <VendorPriceCompare session={session} />}
       {shownActive === 'sales' && <SalesPanel />}
         </>
       )}
@@ -925,7 +1007,7 @@ function VendorPicker({ vendors, valueName, disabled, onSelect }) {
       />
       {open && (
         <div
-          className="inv-list compact"
+          className="inv-list compact inv-vendor-picker-menu"
           style={{
             position: 'absolute', zIndex: 40, left: 0, right: 0, top: '100%', marginTop: 4,
             maxHeight: 280, overflowY: 'auto',
@@ -956,7 +1038,7 @@ function VendorPicker({ vendors, valueName, disabled, onSelect }) {
   )
 }
 
-function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
+function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMissing }) {
   const [posVendors, setPosVendors] = useState([])
   const [header, setHeader] = useState({ vendorId: '', vendorName: '', invoiceNumber: '', invoiceDate: today(), receivingDate: today(), dueDate: '', invoiceTotalEntered: '', invoiceStatus: 'Received', assignedTo: '', inventoryNotes: '' })
   const assignees = (config?.employees || [])
@@ -1004,6 +1086,9 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
   const [newProduct, setNewProduct] = useState({ upc: '', itemCode: '', description: '', departmentId: '', retailPrice: '', cost: '', caseCount: 1 })
   const [creatingProduct, setCreatingProduct] = useState(false)
   const [lines, setLines] = useState([])
+  // Fees & charges on the invoice that aren't item lines (delivery, fuel, deposit, tax, discount…).
+  // They add to the System total and Net payable; item unit costs are not changed.
+  const [fees, setFees] = useState([])
   const [dupConfirm, setDupConfirm] = useState(null)   // { product, overrides }
   const [saveConfirm, setSaveConfirm] = useState(false) // pre-save review modal
   const [dupInvoiceConfirm, setDupInvoiceConfirm] = useState(false) // same vendor+invoice# exists
@@ -1014,7 +1099,168 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
   const [preparingDocs, setPreparingDocs] = useState(false)
   const [attachNotice, setAttachNotice] = useState('')
   const [uploadingFiles, setUploadingFiles] = useState(false)
-  const [savedDocs, setSavedDocs] = useState(null) // { invoiceNumber, files:[{file_name,file_path}] } after save
+  const [savedDocs, setSavedDocs] = useState(null) // { invoiceId, lowMarginCount, invoiceNumber, files:[{file_name,file_path}] } after save
+  // Invoice came before the goods: saved as Awaiting delivery, verified later by scanning (ReceivingVerify).
+  const [awaitingDelivery, setAwaitingDelivery] = useState(false)
+  const [verifyId, setVerifyId] = useState(null)
+  const [lowPdfBusy, setLowPdfBusy] = useState(false)
+  const [posEntryId, setPosEntryId] = useState(null) // saved invoice open in the POS Entry sheet
+
+  // Draft safety net: the invoice being typed is kept in this browser as you go, so a
+  // refresh, a dropped page or a stray 404 never costs the work. Cleared once saved.
+  const DRAFT_KEY = 'orv_receive_invoice_draft'
+  const [draftRestored, setDraftRestored] = useState(null) // { savedAt, lines }
+  const draftReady = useRef(false)
+  const idRef = useRef(null)        // server draft id being continued
+  const noteRef = useRef('')
+  const latestRef = useRef(null)    // newest screen contents, for the autosave
+  const savingRef = useRef(false)
+  const pendingRef = useRef(false)
+  const epochRef = useRef(0)        // bumps when the invoice is finally saved / discarded
+  const [autoState, setAutoState] = useState('')   // '', 'saving', 'saved', 'error'
+  useEffect(() => {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
+      if (d && (d.lines?.length || d.header?.invoiceNumber || d.header?.vendorId)) {
+        if (d.header) setHeader(d.header)
+        if (Array.isArray(d.lines)) setLines(d.lines)
+        if (Array.isArray(d.fees)) setFees(d.fees)
+        setAwaitingDelivery(!!d.awaitingDelivery)
+        if (d.serverDraftId) { idRef.current = d.serverDraftId; setServerDraftId(d.serverDraftId) }
+        if (d.draftNote) { noteRef.current = d.draftNote; setDraftNote(d.draftNote) }
+        setDraftRestored({ savedAt: d.savedAt, lines: (d.lines || []).length })
+      }
+    } catch { /* ignore a bad draft */ }
+    draftReady.current = true
+  }, [])
+  useEffect(() => {
+    if (!draftReady.current) return
+    const t = setTimeout(() => {
+      try {
+        if (lines.length || header.invoiceNumber || header.vendorId) {
+          localStorage.setItem(DRAFT_KEY, JSON.stringify({ header, lines, fees, awaitingDelivery, serverDraftId: idRef.current, draftNote: noteRef.current, savedAt: Date.now() }))
+        } else localStorage.removeItem(DRAFT_KEY)
+      } catch { /* storage full or blocked */ }
+    }, 400)
+    return () => clearTimeout(t)
+  }, [header, lines, fees, awaitingDelivery])
+  // Server drafts ("Save as draft"): shared, open from any device.
+  const [serverDraftId, setServerDraftId] = useState(null)
+  const [drafts, setDrafts] = useState(null)       // null = list closed
+  const [draftBusy, setDraftBusy] = useState(false)
+  const [draftCount, setDraftCount] = useState(0)
+  const [draftNote, setDraftNote] = useState('')   // what is still open on this invoice
+  const [transferFor, setTransferFor] = useState(null) // { id, to, note }
+  const [onlyMine, setOnlyMine] = useState(false)
+  const myName = session?.employee?.displayName || ''
+  const refreshDraftCount = useCallback(async () => {
+    const r = await fetchReceivingDrafts(session?.token)
+    if (r.ok) { setDraftCount((r.drafts || []).length); return r.drafts || [] }
+    return null
+  }, [session?.token])
+  useEffect(() => { refreshDraftCount() }, [refreshDraftCount])
+  async function toggleDraftList() {
+    if (drafts) { setDrafts(null); return }
+    const list = await refreshDraftCount()
+    if (list) setDrafts(list); else save(data, 'Could not load drafts')
+  }
+  latestRef.current = { header, lines, fees, awaitingDelivery, dueAuto }
+  noteRef.current = draftNote
+  idRef.current = serverDraftId ?? idRef.current
+
+  // Every change is kept as a draft on the server (no invoice exists until Review & Save).
+  const pushDraft = useCallback(async () => {
+    if (savingRef.current) { pendingRef.current = true; return }
+    savingRef.current = true
+    setAutoState('saving')
+    try {
+      do {
+        pendingRef.current = false
+        const epoch = epochRef.current
+        const res = await saveReceivingDraft(session?.token, { id: idRef.current, payload: latestRef.current, note: noteRef.current })
+        if (epochRef.current !== epoch) {            // invoice was saved or discarded meanwhile
+          if (res.ok) deleteReceivingDraft(session?.token, res.id)
+          pendingRef.current = false
+          setAutoState('')
+          break
+        }
+        if (res.ok) { idRef.current = res.id; setServerDraftId(res.id); setAutoState('saved') }
+        else { setAutoState('error'); break }
+      } while (pendingRef.current)
+    } finally { savingRef.current = false }
+  }, [session?.token])
+  useEffect(() => {
+    if (!draftReady.current || !canReceive) return
+    if (!lines.length && !header.invoiceNumber.trim()) return
+    const t = setTimeout(() => { pushDraft() }, 1500)
+    return () => clearTimeout(t)
+  }, [header, lines, fees, awaitingDelivery, draftNote, canReceive, pushDraft])
+
+  async function saveAsDraft() {
+    if (draftBusy) return
+    setDraftBusy(true)
+    const res = await saveReceivingDraft(session?.token, { id: serverDraftId, payload: { header, lines, fees, awaitingDelivery, dueAuto }, note: draftNote })
+    setDraftBusy(false)
+    if (!res.ok) { save(data, 'Draft not saved: ' + res.error); return }
+    idRef.current = res.id
+    setServerDraftId(res.id)
+    save(data, 'Draft saved. Find it under Drafts to finish it later, on any device. Attached files are not kept.')
+    refreshDraftCount()
+  }
+  async function openDraft(id) {
+    const res = await fetchReceivingDraft(session?.token, id)
+    if (!res.ok) { save(data, res.error); refreshDraftCount().then(l => l && setDrafts(l)); return }
+    const p = res.draft.payload || {}
+    if (p.header) setHeader(p.header)
+    setLines(Array.isArray(p.lines) ? p.lines : [])
+    setFees(Array.isArray(p.fees) ? p.fees : [])
+    setAwaitingDelivery(!!p.awaitingDelivery)
+    setDueAuto(!!p.dueAuto)
+    idRef.current = res.draft.id
+    setServerDraftId(res.draft.id)
+    setDraftNote(res.draft.note || '')
+    setDraftRestored(null)
+    setDrafts(null)
+  }
+  async function doTransfer() {
+    const t = transferFor
+    if (!t?.to) { save(data, 'Pick who to hand it to'); return }
+    const res = await transferReceivingDraft(session?.token, t.id, { to: t.to, note: t.note })
+    if (!res.ok) { save(data, res.error); return }
+    if (serverDraftId === t.id) setHeader(h => ({ ...h, assignedTo: t.to }))
+    setTransferFor(null)
+    save(data, 'Draft handed to ' + t.to)
+    const list = await refreshDraftCount()
+    if (list) setDrafts(list)
+  }
+  async function removeDraft(id) {
+    if (!window.confirm('Discard this draft? It cannot be brought back.')) return
+    const res = await deleteReceivingDraft(session?.token, id)
+    if (!res.ok) { save(data, res.error); return }
+    if (serverDraftId === id) { epochRef.current++; idRef.current = null; setServerDraftId(null) }
+    const list = await refreshDraftCount()
+    if (list) setDrafts(list)
+  }
+  function discardDraft() {
+    try { localStorage.removeItem(DRAFT_KEY) } catch {}
+    epochRef.current++; idRef.current = null; noteRef.current = ''
+    setServerDraftId(null)
+    setDraftNote('')
+    setDraftRestored(null)
+    setLines([]); setFees([]); setAwaitingDelivery(false)
+    setHeader({ vendorId: '', vendorName: '', invoiceNumber: '', invoiceDate: today(), receivingDate: today(), dueDate: '', invoiceTotalEntered: '', invoiceStatus: 'Received', assignedTo: '', inventoryNotes: '' })
+  }
+
+  // Low Margin List for the invoice just saved — reads the saved lines back from the
+  // server so the PDF matches exactly what the Invoice Tracker will show.
+  async function printLowMargin() {
+    if (!savedDocs?.invoiceId || lowPdfBusy) return
+    setLowPdfBusy(true)
+    const res = await openMarginListPdf({ mode: 'low', getData: () => fetchReceivingInvoice(session?.token, savedDocs.invoiceId) })
+    setLowPdfBusy(false)
+    if (!res.ok) save(data, res.error)
+    else if (res.blocked) save(data, 'Your browser blocked the new tab, so the Low Margin List was downloaded instead.')
+  }
   const [extracting, setExtracting] = useState(false)
   const [extractMessage, setExtractMessage] = useState(null) // { tone: 'success'|'warn', text }
 
@@ -1045,10 +1291,14 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
     const initialCaseCount = overrides.caseCount || (p.pack ? Number(p.pack) : 1)
     // Invoice vendor isn't the product's primary: if Markt POS lists it as one
     // of the product's other vendors, use that vendor's own item code / costs.
+    // Also loads each vendor's last received price for the product, so the line can
+    // show what another vendor charged ("Other vendor" hint under the item).
     const invoiceVendorId = header.vendorId
-    if (invoiceVendorId && String(p.pos_vendor_id ?? '') !== String(invoiceVendorId)) {
+    const isOtherVendor = invoiceVendorId && String(p.pos_vendor_id ?? '') !== String(invoiceVendorId)
+    if (p.upc) {
       fetchProductVendors(session?.token, p.upc).then(res => {
-        const v = (res?.pos_vendors || []).find(x => String(x.vendor_pos_id) === String(invoiceVendorId))
+        if (res?.received?.length) setLines(list => list.map(l => l.id !== lineId ? l : { ...l, vendorPrices: res.received }))
+        const v = isOtherVendor ? (res?.pos_vendors || []).find(x => String(x.vendor_pos_id) === String(invoiceVendorId)) : null
         if (!v) return
         setLines(list => list.map(l => l.id !== lineId ? l : {
           ...l,
@@ -1061,8 +1311,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
         }))
       })
     }
+    // Newest scan goes to the top so staff see what they just added.
     setLines(list => [
-      ...list,
       {
         id: lineId,
         productId: p.upc,
@@ -1083,6 +1333,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
         issueType: '',
         notes: overrides.notes || '',
       },
+      ...list,
     ])
     setLookup('')
   }
@@ -1327,7 +1578,6 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
   function addManualLine() {
     if (!canReceive) return
     setLines(list => [
-      ...list,
       {
         id: makeId('line'),
         productId: null,
@@ -1338,12 +1588,16 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
         isNewItem: false, damageUnits: 0, issueType: '', notes: '',
         manual: true, matchStatus: null, linkedProduct: null, suggestions: [],
       },
+      ...list,
     ])
   }
 
   // Per-row "Search Inventory" mini-picker state: { [lineId]: { open, query, results, searching } }
   const [rowSearch, setRowSearch] = useState({})
   const rowSearchTimers = useRef({})
+  // Layout: "More" header fields, and which lines have damage/expiry/notes open.
+  const [showMore, setShowMore] = useState(false)
+  const [openExtras, setOpenExtras] = useState({})
 
   function toggleRowSearch(lineId) {
     setRowSearch(rs => ({ ...rs, [lineId]: { query: '', results: [], searching: false, ...(rs[lineId] || {}), open: !(rs[lineId]?.open) } }))
@@ -1364,6 +1618,20 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
 
   const [saving, setSaving] = useState(false)
 
+  // What the invoice itself said, so the vendor list remembers it: matching swaps the
+  // line's item code / UPC for the catalog's (applyExactMatchIdentity), but the vendor's
+  // own code is what its next invoice will print. A code edited after the match wins.
+  function invoiceIdentity(line) {
+    const matchedAfterEntry = !!(line.originalIdentitySaved && line.linkedProduct)
+    const unchangedSinceMatch = matchedAfterEntry && line.itemCode === (line.linkedProduct.itemCode || line.originalItemCode)
+    return {
+      vendor_item_code: unchangedSinceMatch && line.originalItemCode ? line.originalItemCode : line.itemCode,
+      invoice_upc: matchedAfterEntry ? (line.originalUpc || '') : '',
+      // The vendor's description (remembered for its next invoice when a person picked the product)
+      invoice_description: matchedAfterEntry ? (line.originalDescription || line.description) : line.description,
+    }
+  }
+
   async function saveInvoice(force = false) {
     if (!canReceive || saving) return
     if (!header.vendorId || !header.invoiceNumber.trim() || !lines.length) return
@@ -1376,16 +1644,20 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
       invoice_date: header.invoiceDate || null,
       due_date: header.dueDate || null,
       invoice_status: header.invoiceStatus || 'Received',
+      delivery_status: awaitingDelivery ? 'awaiting' : null,
       assigned_to: header.assignedTo || null,
       inventory_notes: header.inventoryNotes || null,
       total_on_invoice: header.invoiceTotalEntered !== '' ? header.invoiceTotalEntered : null,
       force: force ? 1 : 0,
+      fees: fees.filter(f => feeAmount(f) !== 0).map(f => ({ fee_type: f.type, amount: feeAmount(f), note: f.note.trim() })),
       lines: lines.map(line => ({
         product_upc: line.productId || line.upc || null,
         item_code: line.itemCode,
+        ...invoiceIdentity(line),
         description: line.description,
         department: line.department,
         cases_received: line.casesReceived,
+        free_cases: Number(line.freeCases || 0) > 0 ? line.freeCases : 0,
         case_cost: line.caseCost,
         case_count: line.caseCount,
         retail_price: line.retailPrice,
@@ -1421,24 +1693,58 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
     }
 
     const savedInvoiceNumber = header.invoiceNumber.trim()
-    save(data, `Invoice received. Net payable ${money(res.netPayable)}.${uploaded.length ? ` ${uploaded.length} document(s) attached.` : ''}`)
-    setSavedDocs({ invoiceNumber: savedInvoiceNumber, files: uploaded, expSaved: res.expirationsSaved || 0, expSkipped: res.expirationsSkipped || [] })
+    const lowMarginCount = lines.filter(line => {
+      if (!(Number(line.retailPrice) > 0)) return false
+      return calcLine(line).marginPct < LOW_MARGIN_THRESHOLD
+    }).length
+    const remembered = Number(res.barcodesRemembered || 0)
+    save(data, `Invoice received. Net payable ${money(res.netPayable)}.${uploaded.length ? ` ${uploaded.length} document(s) attached.` : ''}${remembered ? ` ${remembered} invoice barcode${remembered === 1 ? '' : 's'} linked for next time.` : ''}`)
+    setSavedDocs({ invoiceId: res.invoiceId, lowMarginCount, invoiceNumber: savedInvoiceNumber, files: uploaded, expSaved: res.expirationsSaved || 0, expSkipped: res.expirationsSkipped || [], awaiting: awaitingDelivery, unlinked: Number(res.unlinkedLines || 0) })
+    setAwaitingDelivery(false)
     setHeader({ vendorId: '', vendorName: '', invoiceNumber: '', invoiceDate: today(), receivingDate: today(), dueDate: '', invoiceTotalEntered: '', invoiceStatus: 'Received', assignedTo: '', inventoryNotes: '' })
     setDueAuto(false)
     setLines([])
+    setFees([])
     setAttachedFiles([])
+    try { localStorage.removeItem(DRAFT_KEY) } catch {}
+    setDraftRestored(null)
+    epochRef.current++
+    const doneId = idRef.current || serverDraftId
+    idRef.current = null; noteRef.current = ''
+    if (doneId) { deleteReceivingDraft(session?.token, doneId).then(refreshDraftCount); setServerDraftId(null); setDraftNote('') }
   }
 
-  const total      = lines.reduce((sum, line) => sum + calcLine(line).totalAmount, 0)
+  const addFee = () => setFees(list => [...list, { id: `fee-${Date.now()}-${list.length}`, type: 'delivery', amount: '', note: '' }])
+  const updateFee = (id, patch) => setFees(list => list.map(f => f.id === id ? { ...f, ...patch } : f))
+  const itemsTotal = lines.reduce((sum, line) => sum + calcLine(line).totalAmount, 0)
+  const feesTotal  = Math.round(fees.reduce((sum, f) => sum + feeAmount(f), 0) * 100) / 100
+  const feesShown  = fees.filter(f => feeAmount(f) !== 0)
+  const total      = itemsTotal + feesTotal
   const totalCases = lines.reduce((sum, line) => sum + Number(line.casesReceived || 0), 0)
   const enteredTotal = parseFloat(header.invoiceTotalEntered) || 0
   const totalMismatch = header.invoiceTotalEntered.trim() !== '' && Math.abs(total - enteredTotal) > 0.01
   const vendorName = header.vendorName || ''
   const expiryOver = lines.some(lineExpiryOver)
+  const lowMarginLines = lines.filter(line => {
+    const retail = Number(line.retailPrice || 0)
+    if (!(retail > 0)) return false
+    const c = calcLine(line)
+    return c.marginPct < LOW_MARGIN_THRESHOLD || c.costPerUnit > retail
+  }).length
+  // Status / assigned / notes / documents stay open when something there needs attention.
+  const moreOpen = showMore || preparingDocs || docQueue.length > 0
   const linesWithExpiry = lines.filter(line => line.productId && lineExpiryRows(line).length > 0).length
 
+  // The browser changes a focused number box when the mouse wheel turns over it, so
+  // scrolling the page right after typing the invoice total or a case cost silently
+  // bumped it (e.g. 331.17 → 331.18). Drop focus instead, so the wheel just scrolls.
+  function blurNumberOnWheel(e) {
+    const el = e.target
+    if (el instanceof HTMLInputElement && el.type === 'number' && document.activeElement === el) el.blur()
+  }
+
   return (
-    <section className="inv-panel">
+    <section className="inv-panel" onWheelCapture={blurNumberOnWheel}>
       {/* Duplicate product confirm */}
       {dupConfirm && (
         <ConfirmModal
@@ -1480,7 +1786,29 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
                 <div><span>Expiration Dates</span><strong>{linesWithExpiry} of {lines.length} lines</strong></div>
               </div>
 
+              <label className={`rv-awaiting-toggle${awaitingDelivery ? ' on' : ''}`}>
+                <input type="checkbox" checked={awaitingDelivery} onChange={e => setAwaitingDelivery(e.target.checked)} />
+                <span>
+                  <strong>📦 Goods not here yet</strong>
+                  <small>Save as Awaiting delivery. When the stock comes, scan each case to verify it (Invoice Tracker → Scan to verify). Expiration dates can be added then.</small>
+                </span>
+              </label>
+
               <div className="inv-save-totals">
+                {feesShown.length > 0 && (
+                  <>
+                    <div className="inv-save-total-row ri-fee-sub">
+                      <span>Items</span>
+                      <span>{money(itemsTotal)}</span>
+                    </div>
+                    {feesShown.map(f => (
+                      <div key={f.id} className="inv-save-total-row ri-fee-sub">
+                        <span>{feeLabel(f.type)}{f.note.trim() ? ` · ${f.note.trim()}` : ''}</span>
+                        <span>{feeAmount(f) < 0 ? `−${money(-feeAmount(f))}` : money(feeAmount(f))}</span>
+                      </div>
+                    ))}
+                  </>
+                )}
                 <div className="inv-save-total-row">
                   <span>System Calculated Total</span>
                   <strong>{money(total)}</strong>
@@ -1504,19 +1832,64 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
                 className={`inv-btn primary ${totalMismatch ? 'inv-btn-warn' : ''}`}
                 onClick={() => { setSaveConfirm(false); saveInvoice() }}
               >
-                {totalMismatch ? '⚠ Save Anyway' : 'Confirm & Save Invoice'}
+                {totalMismatch ? '⚠ Save Anyway' : awaitingDelivery ? 'Save · Awaiting delivery' : 'Confirm & Save Invoice'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      <div className="inv-panel-head"><h3>Receive Invoice</h3></div>
+      {verifyId && <ReceivingVerify token={session?.token} invoiceId={verifyId} onClose={() => setVerifyId(null)} />}
+      {posEntryId && <PosEntrySheet token={session?.token} invoiceId={posEntryId} onClose={() => setPosEntryId(null)} />}
+      <div className="inv-panel-head" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <h3 style={{ margin: 0 }}>Receive Invoice</h3>
+        <SmallButton onClick={toggleDraftList}>Drafts{draftCount ? ` (${draftCount})` : ''}</SmallButton>
+        {serverDraftId && <span className="muted" style={{ fontSize: 13 }}>Draft — {autoState === 'saving' ? 'saving…' : autoState === 'error' ? '⚠ not saved, check connection' : 'saved automatically'}. Not an invoice until you Review & Save.</span>}
+      </div>
+      {drafts && (
+        <div style={{ margin: '8px 0', padding: 12, border: '1px solid var(--border, #d0d5dd)', borderRadius: 10 }}>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6, fontSize: 13 }}><input type="checkbox" checked={onlyMine} onChange={e => setOnlyMine(e.target.checked)} /> Only drafts assigned to me</label>
+          {drafts.length === 0 ? <div className="muted">No saved drafts.</div> : drafts.filter(d => !onlyMine || (myName && d.assignedTo === myName)).map(d => (
+            <div key={d.id} style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '6px 0', borderBottom: '1px solid var(--border, #eee)' }}>
+              <div style={{ flex: '1 1 220px' }}>
+                <strong>{d.vendorName || 'No vendor yet'}</strong>{d.invoiceNumber ? ` · Invoice ${d.invoiceNumber}` : ''}
+                <div style={{ fontSize: 13 }}>Assigned to: <strong>{d.assignedTo || 'nobody yet'}</strong></div>
+                {d.note && <div style={{ fontSize: 13, color: '#8a5a00' }}>Still open: {d.note}</div>}
+                <div className="muted" style={{ fontSize: 12 }}>{d.lineCount} item{d.lineCount === 1 ? '' : 's'} · saved {new Date(String(d.updatedAt).replace(' ', 'T')).toLocaleString()} by {d.updatedBy || d.createdBy || '—'}</div>
+              </div>
+              <SmallButton tone="primary" onClick={() => openDraft(d.id)}>Open</SmallButton>
+              <SmallButton onClick={() => setTransferFor({ id: d.id, to: '', note: '' })}>Hand to…</SmallButton>
+              <SmallButton onClick={() => removeDraft(d.id)}>Discard</SmallButton>
+              {transferFor?.id === d.id && (
+                <div style={{ flex: '1 1 100%', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <select value={transferFor.to} onChange={e => setTransferFor(t => ({ ...t, to: e.target.value }))}>
+                    <option value="">Hand to…</option>
+                    {assignees.map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                  <input style={{ flex: '1 1 200px' }} placeholder="Message for them (optional)" value={transferFor.note} onChange={e => setTransferFor(t => ({ ...t, note: e.target.value }))} />
+                  <SmallButton tone="primary" onClick={doTransfer}>Hand over</SmallButton>
+                  <SmallButton onClick={() => setTransferFor(null)}>Cancel</SmallButton>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {draftRestored && (
+        <div className="inv-notice" style={{ margin: '8px 0', padding: '10px 12px', borderRadius: 8, background: '#fff8e1', border: '1px solid #f0d28a', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>Restored your unsaved invoice ({draftRestored.lines} item{draftRestored.lines === 1 ? '' : 's'}, kept {new Date(draftRestored.savedAt).toLocaleString()}). Attached files are not kept — add them again before saving.</span>
+          <button type="button" className="btn-secondary" onClick={() => setDraftRestored(null)}>OK</button>
+          <button type="button" className="btn-secondary" onClick={discardDraft}>Discard draft</button>
+        </div>
+      )}
       {!canReceive && <div className="inv-alert">Your access level can view inventory, but cannot receive invoices.</div>}
       {uploadingFiles && <div className="inv-alert">Uploading invoice document(s)…</div>}
       {savedDocs && (
         <div className="inv-alert success" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <span>✓ Invoice {savedDocs.invoiceNumber} saved.</span>
+          <span>✓ Invoice {savedDocs.invoiceNumber} saved{savedDocs.awaiting ? ' as Awaiting delivery' : ''}.</span>
+          {savedDocs.awaiting && savedDocs.invoiceId && (
+            <button type="button" className="inv-btn primary" style={{ padding: '2px 10px' }} onClick={() => setVerifyId(savedDocs.invoiceId)}>📦 Scan to verify now</button>
+          )}
           {savedDocs.files.length > 0
             ? savedDocs.files.map((f, i) => (
                 <a key={i} href={`${API_BASE}/${f.file_path}`} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
@@ -1525,6 +1898,24 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
               ))
             : <span style={{ opacity: 0.7 }}>(no document attached)</span>}
           {savedDocs.expSaved > 0 && <span>{savedDocs.expSaved} expiration date{savedDocs.expSaved === 1 ? '' : 's'} saved.</span>}
+          {savedDocs.invoiceId && savedDocs.lowMarginCount > 0 && (
+            <button type="button" className="inv-btn inv-btn-low-margin" style={{ padding: '2px 10px' }} disabled={lowPdfBusy} onClick={printLowMargin}
+              title={`Print the items under ${LOW_MARGIN_THRESHOLD}% margin, with a blank New Price column`}>
+              {lowPdfBusy ? 'Generating…' : `⚠ Low margin: ${savedDocs.lowMarginCount} item${savedDocs.lowMarginCount === 1 ? '' : 's'} · View / Print`}
+            </button>
+          )}
+          {savedDocs.invoiceId && (
+            <button type="button" className="inv-btn primary" style={{ padding: '2px 10px' }} onClick={() => { if (!openPosEntryTab(savedDocs.invoiceId)) setPosEntryId(savedDocs.invoiceId) }}
+              title="Opens in a new tab: what to change in Markt POS for this invoice (new prices, cost, QOH)">
+              🧾 POS Entry{savedDocs.lowMarginCount > 0 ? ' · set new prices' : ''}
+            </button>
+          )}
+          {savedDocs.unlinked > 0 && (
+            <button type="button" className="inv-btn" style={{ padding: '2px 10px' }} onClick={() => onOpenMissing?.()}
+              title="Items on this invoice that aren't linked to an Inventory product: add a picture, then data entry adds them in Markt POS">
+              📷 {savedDocs.unlinked} item{savedDocs.unlinked === 1 ? '' : 's'} not linked · Missing Items
+            </button>
+          )}
           <button type="button" className="inv-btn" style={{ marginLeft: 'auto', padding: '2px 8px' }} onClick={() => setSavedDocs(null)}>Dismiss</button>
           {savedDocs.expSkipped.length > 0 && (
             <div style={{ flexBasis: '100%', color: 'var(--danger)' }}>
@@ -1533,7 +1924,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
           )}
         </div>
       )}
-      <div className="inv-form-grid">
+      <div className="ri-head">
+      <div className="ri-head-row ri-head-row1">
         <Field label="Vendor (from Markt POS)">
           <VendorPicker
             vendors={posVendors}
@@ -1543,6 +1935,20 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
           />
         </Field>
         <Field label="Invoice number"><input disabled={!canReceive} value={header.invoiceNumber} onChange={e => setHeader({ ...header, invoiceNumber: e.target.value })} placeholder="e.g. 87142" /></Field>
+        <Field label="Total on invoice (from paper)">
+          <input
+            disabled={!canReceive}
+            type="number"
+            step="0.01"
+            min="0"
+            value={header.invoiceTotalEntered}
+            onChange={e => setHeader({ ...header, invoiceTotalEntered: e.target.value })}
+            placeholder="e.g. 24149.26"
+            style={{ borderColor: totalMismatch ? '#ef4444' : undefined }}
+          />
+        </Field>
+      </div>
+      <div className="ri-head-row ri-head-row2">
         <Field label="Invoice date"><input disabled={!canReceive} type="date" value={header.invoiceDate} onChange={e => setHeaderInvoiceDate(e.target.value)} /></Field>
         <Field label="Receiving date"><input disabled={!canReceive} type="date" value={header.receivingDate} onChange={e => setHeader({ ...header, receivingDate: e.target.value })} /></Field>
         <Field label="Due date">
@@ -1555,18 +1961,20 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
             <small className="fin-hint">No payment terms saved for this vendor. Add them in the Vendors tab.</small>
           ) : null)}
         </Field>
-        <Field label="Total amount on invoice (from paper)">
-          <input
-            disabled={!canReceive}
-            type="number"
-            step="0.01"
-            min="0"
-            value={header.invoiceTotalEntered}
-            onChange={e => setHeader({ ...header, invoiceTotalEntered: e.target.value })}
-            placeholder="e.g. 24149.26"
-            style={{ borderColor: totalMismatch ? '#ef4444' : undefined }}
-          />
-        </Field>
+      </div>
+      <button type="button" className="ri-more-toggle" aria-expanded={moreOpen} onClick={() => setShowMore(v => !v)}>
+        <span>{moreOpen ? '▾' : '▸'} More</span>
+        {!moreOpen && (
+          <span className="ri-more-summary">
+            {header.invoiceStatus || 'Received'}
+            {' · '}{header.assignedTo || 'Unassigned'}
+            {header.inventoryNotes ? ' · has notes' : ''}
+            {' · '}{attachedFiles.length ? `📎 ${attachedFiles.length} document${attachedFiles.length === 1 ? '' : 's'}` : 'no document attached'}
+          </span>
+        )}
+      </button>
+      {moreOpen && <>
+      <div className="ri-head-row ri-head-row2">
         <Field label="Invoice status">
           <select disabled={!canReceive} value={header.invoiceStatus} onChange={e => setHeader({ ...header, invoiceStatus: e.target.value })}>
             {INVOICE_STATUS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
@@ -1584,7 +1992,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
       </div>
 
       {/* Attach invoice document(s) */}
-      <div className="inv-receive-attach" style={{ margin: '4px 0 14px', padding: 12, border: '1px dashed var(--border, #d0d5dd)', borderRadius: 10 }}>
+      <div className="inv-receive-attach" style={{ margin: '4px 0 0', padding: 12, border: '1px dashed var(--border, #d0d5dd)', borderRadius: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 14 }}>📎 Invoice document</strong>
           <label className="inv-btn" style={{ cursor: canReceive ? 'pointer' : 'not-allowed' }}>
@@ -1619,6 +2027,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
             ))}
           </div>
         )}
+      </div>
+      </>}
         {attachNotice && (
           <div className="inv-alert" style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
             <span>⚠ {attachNotice}</span>
@@ -1643,17 +2053,17 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
         )}
       </div>
 
-      <div className="inv-receive-lookup" style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
-        <div style={{ flex: 1 }}>
-          <Field label="Scan / enter UPC, PLU, item code, or product name (searches Markt POS catalog)">
-            <input
-              disabled={!canReceive}
-              value={lookup}
-              onChange={e => setLookup(e.target.value)}
-              placeholder="Scan a barcode or type e.g. 0000000000002 or chicken"
-            />
-          </Field>
-        </div>
+      <div className="ri-scan-sticky">
+      <div className="inv-receive-lookup ri-scanbar">
+        <span className="ri-scan-icon" aria-hidden="true">▦</span>
+        <input
+          className="ri-scan-input"
+          aria-label="Scan or enter UPC, PLU, item code, or product name"
+          disabled={!canReceive}
+          value={lookup}
+          onChange={e => setLookup(e.target.value)}
+          placeholder="Scan or type a UPC, item code or name (searches Markt POS). New items go to the top."
+        />
         <SmallButton disabled={!canReceive} onClick={addManualLine}>+ Add Item</SmallButton>
       </div>
 
@@ -1714,12 +2124,23 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
           )}
         </div>
       )}
+      </div>
 
-      <div className="inv-table-wrap">
-        <table className="inv-table">
+      {lines.length > 0 && (
+        <div className="ri-legend">
+          <span><i className="ri-swatch danger" /> Under {LOW_MARGIN_THRESHOLD}% margin or cost over retail</span>
+          <span><i className="ri-swatch warn" /> Cost changed since last time</span>
+          <span><i className="ri-swatch new" /> New item</span>
+          <span><i className="ri-chip blue">Other vendor</i> another vendor's last price</span>
+          <span className="ri-legend-tip">⋯ opens damage, expiry dates and notes for a line</span>
+        </div>
+      )}
+
+      <div className="inv-table-wrap ri-table-wrap">
+        <table className="inv-table ri-table">
           <thead>
             <tr>
-              <th>Item</th><th>Cases</th><th>Case cost</th><th>Case count</th><th>Unit cost</th><th>Retail</th><th>Margin</th><th>POS QOH</th><th>Damage</th><th>Expires</th><th>Notes</th><th></th>
+              <th>Item</th><th>Cases</th><th title="Free cases the vendor added at no charge — they lower the unit cost on this invoice">Free</th><th>Case cost</th><th>Count</th><th>Unit cost</th><th>Retail</th><th>Margin</th><th title="Current Markt POS quantity → after this invoice (preview only)">POS QOH</th><th title="Damage, expiry dates, notes">More</th><th></th>
             </tr>
           </thead>
           <tbody>
@@ -1730,7 +2151,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
               // never sent to the backend or written to inventory_products/Markt POS.
               const netUnits = Math.max(0, calc.unitsReceived - Number(line.damageUnits || 0))
               const projectedQoh = Number(line.startQoh || 0) + netUnits
-              const costChanged = Math.abs(Number(line.previousCost || 0) - Number(calc.costPerUnit || 0)) > 0.0001
+              const costChanged = Number(line.previousCost || 0) > 0 && !sameCents(line.previousCost, calc.costPerUnit)
+              const suggestedCaseCost = freeCasePriceCheck(line, calc, header)
               const hasRetail = line.retailPrice !== '' && Number(line.retailPrice) > 0
               const lowMargin = hasRetail && calc.marginPct < LOW_MARGIN_THRESHOLD
               const costOverRetail = hasRetail && calc.costPerUnit > Number(line.retailPrice)
@@ -1738,9 +2160,12 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
               const rowClass = line.isNewItem ? 'inv-row-new' : (lowMargin || costOverRetail ? 'danger' : (costChanged ? 'warn' : ''))
               const isFreeform = !!(line.extracted || line.manual) // extracted/manual line — description/UPC/item code stay staff-editable even once linked (Retail stays read-only reference for all lines)
               const rs = rowSearch[line.id] || {}
+              const extrasCount = (Number(line.damageUnits || 0) > 0 ? 1 : 0) + (lineExpiryRows(line).length ? 1 : 0) + (String(line.notes || '').trim() ? 1 : 0)
+              const extrasOpen = !!openExtras[line.id] || lineExpiryOver(line)
               return (
-                <tr key={line.id} className={rowClass}>
-                  <td>
+                <Fragment key={line.id}>
+                <tr className={`${rowClass} ri-line${extrasOpen ? ' ri-line-open' : ''}`}>
+                  <td className="ri-item-cell">
                     {isFreeform ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 200 }}>
                         <small style={{ textTransform: 'uppercase', letterSpacing: 0.3, opacity: 0.55, fontSize: 10 }}>This Invoice</small>
@@ -1822,45 +2247,118 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
                       </div>
                     ) : (
                       <>
-                        <strong>{line.description}</strong>
-                        <small>
-                          {line.upc}
-                          {line.isNewItem && <span className="inv-tag-new"> 🟢 NEW</span>}
-                          {isSecondary && <span className="inv-tag-sec" title={`Primary vendor: ${line.posVendorName || '—'}${line.posVendorListed ? ' — this vendor is also listed for the product in Markt POS; its item code and costs were filled in' : ''}`}> ⚡ SEC{line.posVendorListed ? ' ✓POS' : ''}</span>}
-                          {costChanged && <span> | prev {money(line.previousCost)}</span>}
+                        <strong className="ri-item-name">{line.description}</strong>
+                        <small className="ri-item-codes">
+                          {line.upc}{line.itemCode ? ` · item ${line.itemCode}` : ''}
                         </small>
+                        <span className="ri-chips">
+                          {line.isNewItem && <span className="ri-chip green">NEW</span>}
+                          {isSecondary && <span className="ri-chip amber" title={`Primary vendor: ${line.posVendorName || '—'}${line.posVendorListed ? ' — this vendor is also listed for the product in Markt POS; its item code and costs were filled in' : ''}`}>Secondary vendor{line.posVendorListed ? ' ✓POS' : ''}</span>}
+                          {costChanged && <span className="ri-chip amber" title="Unit cost last time this item was received or in Markt POS">Last time {money(line.previousCost)}</span>}
+                          <OtherVendorPrice line={line} calc={calc} header={header} />
+                        </span>
                       </>
                     )}
                   </td>
-                  <td><input type="number" value={line.casesReceived} onChange={e => updateLine(line.id, { casesReceived: e.target.value })} /></td>
-                  <td><input type="number" value={line.caseCost} onChange={e => updateLine(line.id, { caseCost: e.target.value })} /></td>
-                  <td><input type="number" value={line.caseCount} onChange={e => updateLine(line.id, { caseCount: e.target.value })} /></td>
-                  <td>{money(calc.costPerUnit)}</td>
-                  <td>
+                  <td data-label="Cases"><input className="ri-num-s" type="number" aria-label="Cases" value={line.casesReceived} onChange={e => updateLine(line.id, { casesReceived: e.target.value })} /></td>
+                  <td data-label="Free"><input className="ri-num-s" type="number" min="0" value={line.freeCases ?? ''} placeholder="0" onChange={e => updateLine(line.id, { freeCases: e.target.value })} aria-label="Free cases" /></td>
+                  <td data-label="Case cost"><input className="ri-num-l" type="number" step="0.01" aria-label="Case cost" value={line.caseCost} onChange={e => updateLine(line.id, { caseCost: e.target.value })} />
+                    {suggestedCaseCost != null && (
+                      <div className="ri-free-price-check" role="alert">
+                        Free case already taken out of {money(line.caseCost)}? The invoice price would be {money(suggestedCaseCost)}.
+                        <span className="ri-free-price-btns">
+                          <button type="button" className="inv-btn" onClick={() => updateLine(line.id, { caseCost: suggestedCaseCost.toFixed(2) })}>Use {money(suggestedCaseCost)}</button>
+                          <button type="button" className="inv-btn" onClick={() => updateLine(line.id, { freePriceOk: true })}>{money(line.caseCost)} is right</button>
+                        </span>
+                      </div>
+                    )}
+                  </td>
+                  <td data-label="Count"><input className="ri-num-s" type="number" aria-label="Case count" value={line.caseCount} onChange={e => updateLine(line.id, { caseCount: e.target.value })} /></td>
+                  <td data-label="Unit cost" className="ri-nowrap">{money(calc.costPerUnit)}{calc.freeCases > 0 && calc.listUnitCost > 0 && <small className="inv-free-note" title="This invoice's price per unit before the free cases">{money(calc.listUnitCost)} before free</small>}</td>
+                  <td data-label="Retail" className="ri-nowrap">
                     <span className="inv-retail-readonly" title="Current Markt POS retail price — reference only, not editable from Receive Invoice">
                       {hasRetail ? money(line.retailPrice) : '—'}
                     </span>
                   </td>
-                  <td>{hasRetail ? `${calc.marginPct.toFixed(1)}%` : '—'}{costOverRetail && <small style={{ color: 'var(--danger)' }}>cost &gt; retail!</small>}</td>
-                  <td title={`${line.startQoh || 0} current + ${netUnits} projected from this invoice — a documentation preview only, never saved to Inventory/Markt POS`}>
+                  <td data-label="Margin" className="ri-nowrap"><span className={lowMargin || costOverRetail ? 'ri-margin-low' : ''}>{hasRetail ? `${calc.marginPct.toFixed(1)}%` : '—'}</span>{costOverRetail && <small style={{ color: 'var(--danger)', display: 'block' }}>cost &gt; retail!</small>}</td>
+                  <td data-label="POS QOH" className="ri-nowrap" title={`${line.startQoh || 0} current + ${netUnits} projected from this invoice — a documentation preview only, never saved to Inventory/Markt POS`}>
                     {line.productId ? (
                       <>{Number(line.startQoh || 0)} → <strong>{projectedQoh}</strong></>
                     ) : '—'}
                   </td>
-                  <td><input type="number" style={{ width: 55 }} value={line.damageUnits} onChange={e => updateLine(line.id, { damageUnits: e.target.value })} /></td>
-                  <td><LineExpiryCell line={line} onChange={expDates => updateLine(line.id, { expDates })} /></td>
-                  <td><input style={{ width: 90 }} value={line.notes} onChange={e => updateLine(line.id, { notes: e.target.value })} placeholder="note" /></td>
-                  <td><SmallButton tone="danger" onClick={() => setLines(list => list.filter(l => l.id !== line.id))}>✕</SmallButton></td>
+                  <td className="ri-extras-cell">
+                    <button type="button" className={`ri-extras-btn${extrasCount ? ' has' : ''}`} aria-expanded={extrasOpen}
+                      title="Damage, expiry dates and notes" aria-label={`Damage, expiry dates and notes for ${line.description || 'this line'}`}
+                      onClick={() => setOpenExtras(o => ({ ...o, [line.id]: !extrasOpen }))}>
+                      ⋯{extrasCount > 0 && <span className="ri-extras-count">{extrasCount}</span>}
+                    </button>
+                  </td>
+                  <td className="ri-remove-cell"><SmallButton tone="danger" aria-label="Remove line" onClick={() => setLines(list => list.filter(l => l.id !== line.id))}>✕</SmallButton></td>
                 </tr>
+                {extrasOpen && (
+                  <tr className="ri-extras-row">
+                    <td colSpan="11">
+                      <div className="ri-extras">
+                        <label className="ri-extra">
+                          <span>Issue</span>
+                          <select value={line.issueType || 'Damage'} onChange={e => updateLine(line.id, { issueType: e.target.value })}>
+                            {LINE_ISSUE_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                          </select>
+                        </label>
+                        <label className="ri-extra">
+                          <span>Units</span>
+                          <input type="number" min="0" value={line.damageUnits} onChange={e => updateLine(line.id, { damageUnits: e.target.value })} />
+                        </label>
+                        <div className="ri-extra">
+                          <span>Expiration date</span>
+                          <LineExpiryCell line={line} onChange={expDates => updateLine(line.id, { expDates })} />
+                        </div>
+                        <label className="ri-extra ri-extra-grow">
+                          <span>Notes</span>
+                          <input value={line.notes} onChange={e => updateLine(line.id, { notes: e.target.value })} placeholder="note for this line" />
+                        </label>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
-            {!lines.length && <tr><td colSpan="12">Scan/search an existing product or create a new product from this invoice.</td></tr>}
+            {!lines.length && <tr><td colSpan="11">Scan/search an existing product or create a new product from this invoice.</td></tr>}
           </tbody>
         </table>
       </div>
 
-      <div className="inv-actions">
+      <div className="ri-fees">
+        <div className="ri-fees-head">
+          <strong>Fees &amp; charges</strong>
+          <small>Delivery, fuel, deposit, tax or a discount printed on the invoice. Added to the total, not to item costs.</small>
+          <button type="button" className="inv-btn ri-fees-add" onClick={addFee} disabled={!canReceive}>+ Add fee</button>
+        </div>
+        {fees.map(f => (
+          <div key={f.id} className="ri-fee-row">
+            <select value={f.type} onChange={e => updateFee(f.id, { type: e.target.value })} aria-label="Fee type">
+              {RECEIVING_FEE_TYPES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+            <span className="ri-fee-amount">
+              <span>{f.type === 'discount' ? '−$' : '$'}</span>
+              <input type="number" step="0.01" inputMode="decimal" value={f.amount} placeholder="0.00"
+                aria-label={`${feeLabel(f.type)} amount`}
+                onChange={e => updateFee(f.id, { amount: e.target.value })} />
+            </span>
+            <input className="ri-fee-note" value={f.note} maxLength={255} placeholder="note (optional)"
+              onChange={e => updateFee(f.id, { note: e.target.value })} />
+            <SmallButton tone="danger" aria-label="Remove fee" onClick={() => setFees(list => list.filter(x => x.id !== f.id))}>✕</SmallButton>
+          </div>
+        ))}
+      </div>
+
+      <div className="inv-actions ri-totals">
         <div className="inv-total-bar">
+          <span className="inv-total-label">Lines: <strong>{lines.length}</strong> · Cases: <strong>{totalCases}</strong></span>
+          {feesTotal !== 0 && (
+            <span className="inv-total-label">Items: <strong>{money(itemsTotal)}</strong> · Fees: <strong>{feesTotal < 0 ? `−${money(-feesTotal)}` : money(feesTotal)}</strong></span>
+          )}
           <span className="inv-total-label">System Total: <strong>{money(total)}</strong></span>
           {header.invoiceTotalEntered.trim() && (
             <span className={`inv-total-label ${totalMismatch ? 'inv-total-mismatch' : 'inv-total-match'}`}>
@@ -1870,9 +2368,13 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
                 : <span className="inv-match-tag">✓ Match</span>}
             </span>
           )}
-          <span className="inv-total-label">Cases: <strong>{totalCases}</strong> · Lines: <strong>{lines.length}</strong></span>
+          {lowMarginLines > 0 && <span className="inv-total-label ri-low-count">⚠ {lowMarginLines} under {LOW_MARGIN_THRESHOLD}% margin</span>}
           {expiryOver && <span className="inv-total-label" style={{ color: 'var(--danger)' }}>A line has more units with a date than it received. Fix the Expires column to save.</span>}
         </div>
+        <input style={{ flex: '1 1 260px', minWidth: 200 }} placeholder="Still open on this invoice (items not found, new items…)" value={draftNote} onChange={e => setDraftNote(e.target.value)} maxLength={500} />
+        <SmallButton disabled={!canReceive || draftBusy || (!lines.length && !header.invoiceNumber.trim() && !header.vendorId)} onClick={saveAsDraft}>
+          {draftBusy ? 'Saving…' : 'Save as draft'}
+        </SmallButton>
         <SmallButton
           tone="primary"
           disabled={!canReceive || !lines.length || !header.invoiceNumber.trim() || expiryOver}
@@ -1883,6 +2385,22 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config }) {
       </div>
     </section>
   )
+}
+
+// Same list as staff-api/receiving-fees.php (RECEIVING_FEE_TYPES).
+const RECEIVING_FEE_TYPES = [
+  ['delivery', 'Delivery fee'],
+  ['fuel', 'Fuel surcharge'],
+  ['deposit', 'Bottle deposit'],
+  ['tax', 'Tax'],
+  ['discount', 'Discount / credit'],
+  ['other', 'Other'],
+]
+const feeLabel = type => (RECEIVING_FEE_TYPES.find(([k]) => k === type) || [null, 'Other'])[1]
+// Signed amount: a discount always takes money off, whatever sign was typed.
+function feeAmount(fee) {
+  const n = Math.round((parseFloat(fee.amount) || 0) * 100) / 100
+  return fee.type === 'discount' ? -Math.abs(n) : n
 }
 
 function invoiceStatusClass(status) {
@@ -2777,32 +3295,6 @@ function ReturnsPanel({ data, save, config, dept, session, canManage, canCreateV
               )
             })}
             {!data.returns.length && <tr><td colSpan="10">No returns or damage logged yet.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  )
-}
-
-function PriceChangesPanel({ data, save, canApprove }) {
-  function updateChange(id, status) {
-    save({ ...data, priceChanges: data.priceChanges.map(change => change.id === id ? { ...change, status } : change) }, 'Price change updated.')
-  }
-
-  return (
-    <section className="inv-panel">
-      <div className="inv-panel-head"><h3>Price Change Sheet</h3></div>
-      <div className="inv-table-wrap">
-        <table className="inv-table">
-          <thead><tr><th>Date</th><th>UPC</th><th>Product</th><th>Old cost</th><th>New cost</th><th>Old margin</th><th>New margin</th><th>Status</th><th></th></tr></thead>
-          <tbody>
-            {data.priceChanges.map(change => (
-              <tr key={change.id} className={change.newMargin < LOW_MARGIN_THRESHOLD ? 'danger' : 'warn'}>
-                <td>{change.changeDate}</td><td>{change.upc}</td><td>{change.description}</td><td>{money(change.oldCost)}</td><td>{money(change.newCost)}</td><td>{change.oldMargin.toFixed(1)}%</td><td>{change.newMargin.toFixed(1)}%</td><td>{change.status}</td>
-                <td>{canApprove && change.status === 'needs_review' && <SmallButton onClick={() => updateChange(change.id, 'approved')}>Approve</SmallButton>}</td>
-              </tr>
-            ))}
-            {!data.priceChanges.length && <tr><td colSpan="9">Price changes will appear here after invoice receiving detects a cost change.</td></tr>}
           </tbody>
         </table>
       </div>

@@ -188,39 +188,6 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
   // Kelly's keeps its original table; other vendor catalogs (Imperial Dade, …)
   // always show Item Code + Requested Qty + Order Qty side by side.
   const vendorLayout = req.source_type !== 'meat_catalog'
-  const widthStorageKey = vendorLayout ? 'vendor-order-column-widths' : 'kellys-order-column-widths'
-  const [columnWidths, setColumnWidths] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(widthStorageKey)) || {} } catch { return {} }
-  })
-  const defaultWidths = { number: 44, item: 270, code: 130, qty: 110, orderQty: 110, unit: 90, notes: 150, orderUnit: 100, vendorNotes: 220 }
-  const tableColumnIds = vendorLayout
-    ? ['number', 'item', 'code', 'qty', 'orderQty', 'unit', 'notes', ...((editing || anyAdjusted) ? ['vendorNotes'] : [])]
-    : ['number', 'item', 'qty', 'unit', 'notes', ...((editing || anyAdjusted) ? ['orderQty', 'orderUnit', 'vendorNotes'] : [])]
-  const tableRef = useRef(null)
-  const resizeCleanupRef = useRef(null)
-  useEffect(() => () => resizeCleanupRef.current?.(), [])
-  function resizeColumn(event, id) {
-    event.preventDefault()
-    const start = event.clientX
-    const width = columnWidths[id] || defaultWidths[id]
-    let latest = columnWidths
-    const move = e => {
-      latest = { ...columnWidths, [id]: Math.max(id === 'number' ? 40 : 70, width + e.clientX - start) }
-      setColumnWidths(latest)
-    }
-    const end = () => {
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', end)
-      document.removeEventListener('pointercancel', end)
-      try { localStorage.setItem(widthStorageKey, JSON.stringify(latest)) } catch { /* Storage may be unavailable. */ }
-      resizeCleanupRef.current = null
-    }
-    resizeCleanupRef.current?.()
-    resizeCleanupRef.current = end
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', end)
-    document.addEventListener('pointercancel', end)
-  }
   const orderColumns = useTableColumns(vendorLayout ? 'vendor-order-detail' : 'kellys-order-detail', [
     { id: 'number', label: '#' },
     { id: 'item', label: 'Item', locked: true },
@@ -232,27 +199,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
     ...((!vendorLayout && (editing || anyAdjusted)) ? [{ id: 'orderUnit', label: 'Order Unit' }] : []),
     ...((editing || anyAdjusted) ? [{ id: 'vendorNotes', label: 'Vendor Notes' }] : []),
   ])
-  useEffect(() => {
-    const headers = tableRef.current?.querySelectorAll('th') || []
-    headers.forEach((header, index) => {
-      const id = tableColumnIds[index]
-      const handle = document.createElement('span')
-      handle.className = 'vendor-column-resize'
-      handle.title = 'Drag to resize column; double-click to reset'
-      handle.onpointerdown = event => resizeColumn(event, id)
-      handle.ondblclick = () => {
-        const next = { ...columnWidths }; delete next[id]
-        setColumnWidths(next)
-        try { localStorage.setItem(widthStorageKey, JSON.stringify(next)) } catch { /* Storage may be unavailable. */ }
-      }
-      header.appendChild(handle)
-    })
-    return () => headers.forEach(header => header.querySelector('.vendor-column-resize')?.remove())
-  }, [columnWidths, editing, anyAdjusted, vendorLayout])
   const hiddenColumns = new Set([...orderColumns.hidden].filter(id => !editing || !['orderQty', 'orderUnit', 'vendorNotes', ...(vendorLayout ? ['unit'] : [])].includes(id)))
-  const tableWidth = tableColumnIds.filter(id => !hiddenColumns.has(id)).reduce((total, id) => total + (columnWidths[id] || defaultWidths[id]), 0)
-  const lastVisibleColumn = tableColumnIds.filter(id => !hiddenColumns.has(id)).at(-1)
-  const columnSizes = <colgroup>{tableColumnIds.map(id => <col key={id} style={{ width: id === lastVisibleColumn ? undefined : columnWidths[id] || defaultWidths[id], display: hiddenColumns.has(id) ? 'none' : undefined }} />)}</colgroup>
   function quantityTotals(order = false) {
     const totals = new Map()
     const add = (quantity, unit) => {
@@ -307,108 +254,65 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
           <button type="button" className="settings-secondary-btn" onClick={() => setAddedItems(addedItems.filter((_, i) => i !== index))}>Remove</button>
         </div>)}
       </div>}
-      <div className={`meat-office-table-wrap orv-table-wrap vendor-order-table-wrap ${[...hiddenColumns].map(id => `vendor-hide-${id}`).join(' ')}`}>
-        {vendorLayout ? (
-        <table ref={tableRef} style={{ width: `max(100%, ${tableWidth}px)` }} className="meat-office-table orv-table vendor-order-table">
-          {columnSizes}
-          <thead>
-            <tr>
-              <th data-label="#">#</th>
-              <th>Item</th>
-              <th data-label="Item Code">Item Code</th>
-              <th data-label="Requested Qty" className="num">Requested Qty</th>
-              <th data-label="Order Qty" className="num">Order Qty</th>
-              <th data-label="Unit">Unit</th>
-              <th data-label="Notes">Notes</th>
-              {(editing || anyAdjusted) && <th data-label="Vendor Notes">Vendor Notes</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((line, index) => {
-              const unitChanged = line.orderUnit !== line.requestedUnit
-              return (
-                <tr key={line.key} className={line.adjusted ? 'is-adjusted' : ''}>
-                  <td data-label="#">{index + 1}</td>
-                  <td data-label="Item"><strong>{line.name}</strong></td>
-                  <td data-label="Item Code">{line.itemCode || '—'}</td>
-                  <td data-label="Requested Qty" className="num">{line.requestedQuantity}{unitChanged && <span className="meat-office-subunit">{meatUnitLabel(line.requestedUnit).toUpperCase()}</span>}</td>
-                  {editing ? (
-                    <>
-                      <td data-label="Order Qty" className="num">
-                        <input className="form-input" inputMode="decimal" value={draft[line.key]?.order_quantity ?? ''} onChange={e => updateDraft(line.key, { order_quantity: e.target.value })} aria-label={`Order quantity for ${line.name}`} />
-                      </td>
-                      <td data-label="Unit">
-                        <select className="form-select" value={draft[line.key]?.order_unit || 'case'} onChange={e => updateDraft(line.key, { order_unit: e.target.value })} aria-label={`Order unit for ${line.name}`}>
-                          {MEAT_UNITS.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
-                        </select>
-                      </td>
-                    </>
-                  ) : (
-                    <>
-                      <td data-label="Order Qty" className="num">{line.orderQuantity}{line.adjusted && <span className="meat-office-changed" title={`Changed by ${line.adjustedBy || 'Office'} — requested ${line.requestedQuantity} ${meatUnitLabel(line.requestedUnit)}`}>changed</span>}</td>
-                      <td data-label="Unit">{meatUnitLabel(line.orderUnit).toUpperCase()}</td>
-                    </>
-                  )}
-                  <td data-label="Notes">{line.notes || '—'}</td>
-                  {editing ? (
-                    <td data-label="Vendor Notes">
-                      <input className="form-input" value={draft[line.key]?.vendor_notes ?? ''} onChange={e => updateDraft(line.key, { vendor_notes: e.target.value })} placeholder="Shown to the vendor" maxLength={500} aria-label={`Vendor notes for ${line.name}`} />
-                    </td>
-                  ) : anyAdjusted && <td data-label="Vendor Notes">{line.vendorNotes || '—'}</td>}
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        ) : (
-        <table ref={tableRef} style={{ width: `max(100%, ${tableWidth}px)` }} className="meat-office-table orv-table vendor-order-table">
-          {columnSizes}
-          <thead>
-            <tr>
-              <th data-label="#">#</th>
-              <th>Item</th>
-              <th data-label="Qty" className="num">Qty</th>
-              <th data-label="Unit">Unit</th>
-              <th data-label="Notes">Notes</th>
-              {(editing || anyAdjusted) && <th data-label="Order Qty" className="num">Order Qty</th>}
-              {(editing || anyAdjusted) && <th data-label="Order Unit">Order Unit</th>}
-              {(editing || anyAdjusted) && <th data-label="Vendor Notes">Vendor Notes</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((line, index) => (
-              <tr key={line.key} className={line.adjusted ? 'is-adjusted' : ''}>
-                <td data-label="#">{index + 1}</td>
-                <td data-label="Item"><strong>{line.name}</strong></td>
-                <td data-label="Qty" className="num">{line.requestedQuantity}</td>
-                <td data-label="Unit">{meatUnitLabel(line.requestedUnit).toUpperCase()}</td>
-                <td data-label="Notes">{line.notes || '—'}</td>
-                {editing ? (
-                  <>
-                    <td data-label="Order Qty" className="num">
-                      <input className="form-input" inputMode="decimal" value={draft[line.key]?.order_quantity ?? ''} onChange={e => updateDraft(line.key, { order_quantity: e.target.value })} aria-label={`Order quantity for ${line.name}`} />
-                    </td>
-                    <td data-label="Order Unit">
-                      <select className="form-select" value={draft[line.key]?.order_unit || 'case'} onChange={e => updateDraft(line.key, { order_unit: e.target.value })} aria-label={`Order unit for ${line.name}`}>
-                        {MEAT_UNITS.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
-                      </select>
-                    </td>
-                    <td data-label="Vendor Notes">
-                      <input className="form-input" value={draft[line.key]?.vendor_notes ?? ''} onChange={e => updateDraft(line.key, { vendor_notes: e.target.value })} placeholder="Shown to the vendor" maxLength={500} aria-label={`Vendor notes for ${line.name}`} />
-                    </td>
-                  </>
-                ) : anyAdjusted && (
-                  <>
-                    <td data-label="Order Qty" className="num">{line.orderQuantity}{line.adjusted && <span className="meat-office-changed" title={`Changed by ${line.adjustedBy || 'Office'} — requested ${line.requestedQuantity} ${meatUnitLabel(line.requestedUnit)}`}>changed</span>}</td>
-                    <td data-label="Order Unit">{meatUnitLabel(line.orderUnit).toUpperCase()}</td>
-                    <td data-label="Vendor Notes">{line.vendorNotes || '—'}</td>
-                  </>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        )}
+      {/* Vertical Markt-style cards (2026-12-08): the old 8-column table scrolled sideways in the request drawer.
+          The ⋮ menu above still hides fields. */}
+      <div className="vcard-list meat-office-cards">
+        {lines.map((line, index) => {
+          const unitChanged = line.orderUnit !== line.requestedUnit
+          const show = id => !hiddenColumns.has(id)
+          const changedTag = line.adjusted && <span className="meat-office-changed" title={`Changed by ${line.adjustedBy || 'Office'} — requested ${line.requestedQuantity} ${meatUnitLabel(line.requestedUnit)}`}>changed</span>
+          const orderQtyField = show('orderQty') && (editing ? (
+            <div className="vfield has-input"><label>Order Qty</label>
+              <input className="form-input" inputMode="decimal" value={draft[line.key]?.order_quantity ?? ''} onChange={e => updateDraft(line.key, { order_quantity: e.target.value })} aria-label={`Order quantity for ${line.name}`} />
+            </div>
+          ) : (
+            <div className="vfield"><label>Order Qty</label><div>{line.orderQuantity}{changedTag}</div></div>
+          ))
+          const orderUnitField = id => show(id) && (editing ? (
+            <div className="vfield has-input"><label>{vendorLayout ? 'Unit' : 'Order Unit'}</label>
+              <select className="form-select" value={draft[line.key]?.order_unit || 'case'} onChange={e => updateDraft(line.key, { order_unit: e.target.value })} aria-label={`Order unit for ${line.name}`}>
+                {MEAT_UNITS.map(u => <option key={u.value} value={u.value}>{u.label}</option>)}
+              </select>
+            </div>
+          ) : (
+            <div className="vfield"><label>{vendorLayout ? 'Unit' : 'Order Unit'}</label><div>{meatUnitLabel(line.orderUnit).toUpperCase()}</div></div>
+          ))
+          const vendorNotesField = show('vendorNotes') && (editing ? (
+            <div className="vfield vfield-wide has-input"><label>Vendor Notes</label>
+              <input className="form-input" value={draft[line.key]?.vendor_notes ?? ''} onChange={e => updateDraft(line.key, { vendor_notes: e.target.value })} placeholder="Shown to the vendor" maxLength={500} aria-label={`Vendor notes for ${line.name}`} />
+            </div>
+          ) : anyAdjusted && (
+            <div className="vfield vfield-wide"><label>Vendor Notes</label><div className={line.vendorNotes ? '' : 'is-empty'}>{line.vendorNotes || '—'}</div></div>
+          ))
+          const notesField = show('notes') && <div className="vfield vfield-wide"><label>Notes</label><div className={line.notes ? '' : 'is-empty'}>{line.notes || '—'}</div></div>
+          return (
+            <div key={line.key} className={`vcard${line.adjusted ? ' is-adjusted' : ''}`}>
+              <div className="vcard-head">
+                <strong>{show('number') && <span className="vcard-num">{index + 1}.</span>}{line.name}</strong>
+                {line.adjusted && !editing && <span className="vcard-tag">Changed</span>}
+              </div>
+              {vendorLayout ? (
+                <div className="vfield-grid">
+                  {show('code') && <div className="vfield vfield-wide"><label>Item Code</label><div className={line.itemCode ? '' : 'is-empty'}>{line.itemCode || '—'}</div></div>}
+                  {show('qty') && <div className="vfield"><label>Requested Qty</label><div>{line.requestedQuantity}{unitChanged && <small>{meatUnitLabel(line.requestedUnit).toUpperCase()}</small>}</div></div>}
+                  {orderQtyField}
+                  {orderUnitField('unit')}
+                  {notesField}
+                  {(editing || anyAdjusted) && vendorNotesField}
+                </div>
+              ) : (
+                <div className="vfield-grid">
+                  {show('qty') && <div className="vfield"><label>Qty</label><div>{line.requestedQuantity}</div></div>}
+                  {show('unit') && <div className="vfield"><label>Unit</label><div>{meatUnitLabel(line.requestedUnit).toUpperCase()}</div></div>}
+                  {notesField}
+                  {(editing || anyAdjusted) && orderQtyField}
+                  {(editing || anyAdjusted) && orderUnitField('orderUnit')}
+                  {(editing || anyAdjusted) && vendorNotesField}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
       <div className="vendor-order-totals">
         <strong>Total · {lines.length + (editing ? addedItems.length : 0)} items{editing && ' · Unsaved preview'}</strong>

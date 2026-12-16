@@ -98,9 +98,14 @@ const STATUS_COLORS = {
   'present': { bg: 'var(--info-bg)', color: 'var(--info)', label: 'Present' },
 }
 
+function localYmd(d = new Date()) {
+  // Local date: toISOString() is UTC, which is already tomorrow after 7 PM Eastern.
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export default function MyDashboard({ session, config, orders, tasks, onNavigate }) {
   const [dashboard, setDashboard] = useState(null)
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [month, setMonth] = useState(() => localYmd().slice(0, 7))
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -346,7 +351,7 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 function WeekSchedule({ weekSchedule, loading }) {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localYmd()
 
   // Build a Mon–Sun grid for this week
   const now = new Date()
@@ -354,7 +359,7 @@ function WeekSchedule({ weekSchedule, loading }) {
   const weekDays = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(now)
     d.setDate(now.getDate() - (dayOfWeek - 1) + i)
-    return d.toISOString().slice(0, 10)
+    return localYmd(d)
   })
 
   const shiftMap = {}
@@ -409,7 +414,7 @@ function AdminOverview({ orders, config, onNavigate, session, isAdminUser, canSe
   const showRevenue = canSee('dashboard.revenue')
   const showRecent = canSee('dashboard.recentOrders')
   if (!showStats && !showRecent) return null
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localYmd()
 
   const pending = allOrders.filter(o => o.fulfillment_status === 'pending' || !o.fulfillment_status)
   const inProgress = allOrders.filter(o => o.fulfillment_status === 'in-progress')

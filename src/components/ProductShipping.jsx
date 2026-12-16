@@ -56,8 +56,14 @@ function starterSearch(desc) {
 
 const sameSize = (a, b) => ALL_KEYS.every(k => toForm(a)[k] === toForm(b)[k])
 
+// Barcode scanners "type" the digits very fast (a few ms apart) and usually end
+// with Enter. People type much slower. A fast run of 6+ digits = a scan.
+const SCAN_GAP_MS = 45
+const SCAN_IDLE_MS = 180 // scanners set up without Enter: the pause after a fast burst ends the scan
+const upcKey = v => String(v || '').replace(/\D/g, '').replace(/^0+/, '')
+
 // Pick many products (search, tick) and give them all the same shipping size.
-function CopyShippingModal({ token, product, onClose, onApplied }) {
+export function CopyShippingModal({ token, product, onClose, onApplied }) {
   const [query, setQuery] = useState(() => starterSearch(product.description))
   const [results, setResults] = useState([])
   const [total, setTotal] = useState(0)
@@ -66,8 +72,13 @@ function CopyShippingModal({ token, product, onClose, onApplied }) {
   const [picked, setPicked] = useState(() => new Map()) // id -> product
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [scanNote, setScanNote] = useState(null) // { ok, text }
   const inputRef = useRef(null)
   const reqRef = useRef(0)
+  const scanRef = useRef({ fast: 0, last: 0, timer: null })
+  const noteTimer = useRef(null)
+
+  useEffect(() => () => { clearTimeout(scanRef.current.timer); clearTimeout(noteTimer.current) }, [])
 
   useEffect(() => { inputRef.current?.focus(); inputRef.current?.select() }, [])
 
@@ -108,6 +119,59 @@ function CopyShippingModal({ token, product, onClose, onApplied }) {
     })
   }
 
+  function note(ok, text) {
+    setScanNote({ ok, text })
+    clearTimeout(noteTimer.current)
+    noteTimer.current = setTimeout(() => setScanNote(null), 4000)
+  }
+
+  // A scanned barcode: find that one product, add it to the picks and empty the
+  // box so the next item can be scanned. Typed searches never come here — they
+  // keep the text and the list until the person clears it.
+  async function handleScan(code) {
+    clearTimeout(scanRef.current.timer)
+    scanRef.current = { fast: 0, last: 0, timer: null }
+    const key = upcKey(code)
+    if (key.length < 6) return
+    const id = ++reqRef.current // drops the typed-search request for these digits
+    setLoading(true)
+    const res = await fetchInventoryProducts(token, { search: code, page: 1, limit: 20 })
+    if (id === reqRef.current) setLoading(false)
+    if (!res.ok) { note(false, res.error || 'Could not look up that barcode'); return }
+    const list = res.products || []
+    const hit = list.find(p => upcKey(p.upc) === key) || (list.length === 1 ? list[0] : null)
+    if (!hit) { note(false, `No product found for barcode ${code}.`); return }
+    setQuery(''); setResults([]); setTotal(0)
+    inputRef.current?.focus()
+    if (hit.id === product.id) { note(false, `${hit.description} is the product you're copying from.`); return }
+    if (sameSize(hit, product)) { note(false, `${hit.description} already has this shipping size.`); return }
+    const had = picked.has(hit.id)
+    setPicked(prev => new Map(prev).set(hit.id, hit))
+    note(true, had ? `${hit.description} was already picked.`
+      : `Added ${hit.description}${describeShipping(hit) ? ' — it has a shipping size now, Apply will replace it' : ''}.`)
+  }
+
+  function onSearchKeyDown(e) {
+    const st = scanRef.current
+    if (e.key === 'Enter') {
+      const q = e.currentTarget.value.trim()
+      if (st.fast >= 6 && /^\d+$/.test(q)) { e.preventDefault(); handleScan(q) } else st.fast = 0
+      return
+    }
+    if (e.key.length !== 1) return
+    const now = performance.now()
+    st.fast = /\d/.test(e.key) && (st.fast === 0 || now - st.last < SCAN_GAP_MS) ? st.fast + 1 : 0
+    st.last = now
+    clearTimeout(st.timer)
+    if (st.fast >= 8) {
+      const input = e.currentTarget
+      st.timer = setTimeout(() => {
+        const q = input.value.trim()
+        if (/^\d+$/.test(q)) handleScan(q)
+      }, SCAN_IDLE_MS)
+    }
+  }
+
   async function apply() {
     if (!picked.size || busy) return
     const overwrite = [...picked.values()].filter(p => describeShipping(p)).length
@@ -140,13 +204,19 @@ function CopyShippingModal({ token, product, onClose, onApplied }) {
         </div>
 
         <div className="ship-copy-tools">
-          <input ref={inputRef} className="inv-input" type="search" placeholder="Search name, UPC or item code…"
-            value={query} onChange={e => setQuery(e.target.value)} />
+          <input ref={inputRef} className="inv-input" type="search" placeholder="Scan a barcode, or search name, UPC or item code…"
+            value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onSearchKeyDown} />
           <label className="ship-copy-check">
             <input type="checkbox" checked={onlyMissing} onChange={e => setOnlyMissing(e.target.checked)} />
             Only products with no shipping size
           </label>
         </div>
+
+        {scanNote && (
+          <div className="inv-alert" role="status" style={{ margin: '8px 0 0', ...(scanNote.ok ? {} : { background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }) }}>
+            {scanNote.ok ? '✓' : '⚠'} {scanNote.text}
+          </div>
+        )}
 
         <div className="ship-copy-listhead">
           <label className="ship-copy-check">
@@ -154,7 +224,7 @@ function CopyShippingModal({ token, product, onClose, onApplied }) {
             Select all shown ({selectable.length})
           </label>
           <span className="muted">
-            {loading ? 'Searching…' : query.trim().length < 2 ? 'Type at least 2 letters' : `${shown.length} shown${total > results.length + 1 ? ` of ${total} — narrow the search` : ''}`}
+            {loading ? 'Searching…' : query.trim().length < 2 ? 'Scan a barcode or type at least 2 letters' : `${shown.length} shown${total > results.length + 1 ? ` of ${total} — narrow the search` : ''}`}
           </span>
         </div>
 

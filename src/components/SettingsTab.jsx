@@ -6,6 +6,7 @@ import { clearSavedSession } from '../session.js'
 import { parseBarcode } from '../barcode.js'
 import { CATALOG_UNITS, WEIGHT_UNITS, getCatalogUnit, getCatalogUnitPrice, normalizeCatalog, unitLabel, unitPriceLabel } from '../catalog.js'
 import { useRegisterGlobalSave } from '../globalSave.js'
+import { seedMeasurementPermissions } from '../permissions.js'
 
 const COLORS = ['#f97316','#10b981','#3b82f6','#8b5cf6','#ef4444','#f59e0b','#06b6d4','#ec4899','#84cc16','#6366f1']
 
@@ -85,6 +86,12 @@ const RECOMMENDED_ROLES = [
       'inventory.returns.manage',
       'inventory.priceChanges.view',
       'inventory.priceChanges.approve',
+      'inventory.posEntry',
+      'inventory.count.do',
+      'inventory.count.manage',
+      'inventory.count.viewValues',
+      'inventory.measurements.view',
+      'inventory.measurements.enter',
       'inventory.sales.view',
       'inventory.reports.view',
       'creditMemo.vendor',
@@ -131,6 +138,11 @@ const RECOMMENDED_ROLES = [
       'inventory.returns.manage',
       'inventory.priceChanges.view',
       'inventory.priceChanges.approve',
+      'inventory.posEntry',
+      'inventory.count.do',
+      'inventory.count.manage',
+      'inventory.measurements.view',
+      'inventory.measurements.enter',
       'inventory.reports.view',
       'creditMemo.vendor',
       'creditMemo.customer',
@@ -249,6 +261,8 @@ const RECOMMENDED_ROLES = [
       'balanceSheet.viewToday',
       'inventory.viewSection',
       'inventory.productDetails.enter',
+      'inventory.measurements.view',
+      'inventory.measurements.enter',
     ],
   },
   {
@@ -735,6 +749,87 @@ function cleanEmployees(employees, roles) {
   // Keep ALL employees from config unchanged — never silently reassign roles.
   // Validation at save time will catch any mismatched role IDs.
   return (employees || []).map(employee => ({ ...employee, _existing: !!employee.id }))
+}
+
+// "Also manages these departments" — extra departments this sign-in manages
+// besides its own: their schedules (with "Manage schedule for own department"),
+// Schedule → Team + Messages for those teams, and those departments' manager
+// schedule emails. Stored server-side (GET/PUT /employees/:id/extra-departments).
+function EmployeeExtraDepartments({ token, employeeId, ownDept, departments, rolePerms }) {
+  const [picked, setPicked] = useState([])
+  const [saved, setSaved] = useState([])
+  const [state, setState] = useState('loading') // loading | ready | saving | hidden | error
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    setState('loading')
+    fetch(`${API_BASE}/employees/${encodeURIComponent(employeeId)}/extra-departments`, { headers: { 'Authorization': `Bearer ${token}` } })
+      .then(async res => {
+        if (cancelled) return
+        if (res.status === 403 || res.status === 404) { setState('hidden'); return }
+        if (!res.ok) throw new Error()
+        const data = await res.json()
+        const list = data.departments || []
+        setPicked(list); setSaved(list); setState('ready')
+      })
+      .catch(() => { if (!cancelled) { setState('error'); setMsg('Could not load.') } })
+    return () => { cancelled = true }
+  }, [token, employeeId])
+
+  if (state === 'hidden') return null
+  const perms = rolePerms || []
+  const allAccess = perms.includes('*') || perms.includes('timeClock.scheduleManageAll') || (perms.includes('timeClock.postSchedule') && perms.includes('timeClock.viewAll'))
+  const canManageOwn = perms.includes('timeClock.scheduleManageOwn') || perms.includes('timeClock.postSchedule')
+  const others = (departments || []).filter(d => d.id && d.id !== ownDept)
+  const dirty = [...picked].sort().join(',') !== [...saved].sort().join(',')
+  const toggle = id => { setMsg(''); setPicked(p => (p.includes(id) ? p.filter(x => x !== id) : [...p, id])) }
+
+  const save = async () => {
+    setState('saving'); setMsg('')
+    try {
+      const res = await fetch(`${API_BASE}/employees/${encodeURIComponent(employeeId)}/extra-departments`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ departments: picked }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not save.')
+      setPicked(data.departments || []); setSaved(data.departments || []); setState('ready'); setMsg('Saved.')
+    } catch (err) {
+      setState('ready'); setMsg(err.message || 'Could not save.')
+    }
+  }
+
+  return (
+    <div className="emp-extra-depts" style={{ marginBottom: 16 }}>
+      <label className="form-label">Also manages these departments <span style={{ fontWeight: 400, color: 'var(--text3)' }}>(besides their own)</span></label>
+      {allAccess ? (
+        <div className="emp-extra-note">Their access level already covers <strong>every department</strong>, so there's nothing to add here.</div>
+      ) : (
+        <>
+          <div className="emp-extra-chips" role="group" aria-label="Also manages these departments">
+            {others.map(d => (
+              <button key={d.id} type="button" aria-pressed={picked.includes(d.id)} disabled={state === 'loading' || state === 'saving'} onClick={() => toggle(d.id)}>
+                {picked.includes(d.id) ? '✓ ' : ''}{d.name}
+              </button>
+            ))}
+            {others.length === 0 && <small style={{ color: 'var(--text3)' }}>No other departments.</small>}
+          </div>
+          <small className="emp-extra-help">They can manage those departments' schedules, see and message those teams in Schedule and Messages, and get their “Schedule posted” manager emails (if they have an email).</small>
+          {!canManageOwn && picked.length > 0 && (
+            <div className="emp-extra-warn">⚠ Their access level doesn't have <strong>Manage schedule for own department</strong> (Settings → Roles), so they can't manage these schedules or get the manager emails until it does.</div>
+          )}
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8 }}>
+            <button type="button" className="btn btn-primary" disabled={state !== 'ready' || !dirty} onClick={save}>
+              {state === 'saving' ? 'Saving…' : 'Save departments'}
+            </button>
+            {msg && <small style={{ color: /could not|not allowed/i.test(msg) ? 'var(--red, #dc2626)' : 'var(--text3)' }}>{msg}</small>}
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 // Private manager notes, stored server-side and fetched on demand — never part
@@ -1294,6 +1389,10 @@ function EmployeeEditor({ employee, departments, roles, frontEndRoles = [], cloc
             </div>
           </div>
 
+          {employee._existing && token && (
+            <EmployeeExtraDepartments token={token} employeeId={employee.id} ownDept={employee.departmentId} departments={departments}
+              rolePerms={(roles.find(r => r.id === employee.roleId) || {}).permissions} />
+          )}
           {employee._existing && token && <EmployeeNotes token={token} employeeId={employee.id} />}
           {employee._existing && token && <EmployeeSessions token={token} employeeId={employee.id} onConfirm={onConfirmDelete} />}
 
@@ -1322,7 +1421,7 @@ function EmployeeEditor({ employee, departments, roles, frontEndRoles = [], cloc
 // back-end access levels, like Markt POS's front end vs back office. Saved in the
 // database (app_settings.frontEndRoles); the API sends a starter level when none exist.
 function cleanFrontEndRoles(frontEndRoles) {
-  return (frontEndRoles || []).filter(role => role.id)
+  return (frontEndRoles || []).filter(role => role.id).map(seedMeasurementPermissions)
 }
 
 function RoleEditor({ role, permissionGroups, onChange, onDelete, isOnly, onConfirmDelete, frontEndLevel = false }) {
@@ -1639,7 +1738,7 @@ function DeptEditor({ dept, allDepts, onChange, onDelete, isOnly, onConfirmDelet
   )
 }
 
-function WooCommerceSection({ config, onSave }) {
+function WooCommerceSection({ token, config, onSave }) {
   const [url, setUrl] = useState(config.woocommerce?.url || '')
   const [key, setKey] = useState(config.woocommerce?.consumerKey || '')
   const [secret, setSecret] = useState(config.woocommerce?.consumerSecret || '')
@@ -1665,7 +1764,7 @@ function WooCommerceSection({ config, onSave }) {
       if (apiUrl) {
         const res = await fetch(`${apiUrl}/test-woo`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
           body: JSON.stringify({ url, consumerKey: key, consumerSecret: secret })
         })
 
@@ -3998,7 +4097,7 @@ export default function SettingsTab({ config, onSave, token }) {
           {active === 'apis' && (
             <>
               <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 12 }}>WooCommerce</div>
-              <WooCommerceSection config={config} onSave={onSave} />
+              <WooCommerceSection token={token} config={config} onSave={onSave} />
               <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.06em', margin: '28px 0 12px' }}>Market Pos</div>
               <SalesApiSection config={config} onSave={onSave} token={token} />
               <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.06em', margin: '28px 0 12px' }}>Help Assistant</div>

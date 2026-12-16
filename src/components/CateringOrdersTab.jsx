@@ -30,8 +30,9 @@ const SOURCE_OPTIONS = [
   ['other', 'Other'],
 ]
 
-function today() {
-  return new Date().toISOString().slice(0, 10)
+function today(d = new Date()) {
+  // Local date: toISOString() is UTC, which is already tomorrow after 7 PM Eastern.
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 function makeId() {
@@ -40,7 +41,7 @@ function makeId() {
 
 function orderNumber() {
   const d = new Date()
-  const stamp = d.toISOString().slice(0, 10).replaceAll('-', '')
+  const stamp = today(d).replaceAll('-', '')
   return `CAT-${stamp}-${Math.floor(100 + Math.random() * 900)}`
 }
 

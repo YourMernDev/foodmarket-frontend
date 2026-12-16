@@ -31,6 +31,9 @@ function formatUploaded(value) {
 // the form uploads right after the invoice is saved.
 export default function FinanceDocuments({ token, invoiceId, invoiceNumber, canEdit, customNames, onCustomName, queued, setQueued, onCountChange }) {
   const [docs, setDocs] = useState([])
+  // Files attached on the Inventory receiving invoice this entry came from —
+  // shown here read-only (they're added/removed in Invoice Tracker).
+  const [recDocs, setRecDocs] = useState([])
   const [loading, setLoading] = useState(!!invoiceId)
   const [error, setError] = useState('')
   const [prepared, setPrepared] = useState(null)
@@ -44,7 +47,7 @@ export default function FinanceDocuments({ token, invoiceId, invoiceNumber, canE
     let cancelled = false
     fetchFinanceDocuments(token, invoiceId).then(res => {
       if (cancelled) return
-      if (res.ok) setDocs(res.documents || [])
+      if (res.ok) { setDocs(res.documents || []); setRecDocs(res.receivingDocuments || []) }
       else setError(res.error || 'Could not load documents')
       setLoading(false)
     })
@@ -76,15 +79,15 @@ export default function FinanceDocuments({ token, invoiceId, invoiceNumber, canE
     if (!res.ok) { setUploadError(res.error || 'Upload failed'); return }
     const next = [res.document, ...docs]
     setDocs(next)
-    onCountChange?.(next.length)
+    onCountChange?.(next.length + recDocs.length)
     setPrepared(null)
   }
 
-  async function view(doc) {
+  async function view(doc, fromReceiving = false) {
     // Open the tab synchronously in the click so pop-up blockers allow it.
     const tab = window.open('', '_blank')
     if (tab) tab.document.write('<p style="font-family:sans-serif;padding:24px">Loading document…</p>')
-    const res = await fetchFinanceDocumentFile(token, invoiceId, doc.id)
+    const res = await fetchFinanceDocumentFile(token, invoiceId, doc.id, fromReceiving)
     if (!res.ok) {
       tab?.close()
       setError(res.error)
@@ -106,10 +109,10 @@ export default function FinanceDocuments({ token, invoiceId, invoiceNumber, canE
     if (!res.ok) { setError(res.error || 'Could not delete'); return }
     const next = docs.filter(d => d.id !== doc.id)
     setDocs(next)
-    onCountChange?.(next.length)
+    onCountChange?.(next.length + recDocs.length)
   }
 
-  const empty = !loading && docs.length === 0 && queued.length === 0
+  const empty = !loading && docs.length === 0 && recDocs.length === 0 && queued.length === 0
 
   return (
     <div className="emp-docs fin-docs">
@@ -150,6 +153,21 @@ export default function FinanceDocuments({ token, invoiceId, invoiceNumber, canE
               <span className="emp-docs-actions">
                 <button type="button" className="settings-secondary-btn" onClick={() => view(doc)}>View</button>
                 {canEdit && <button type="button" className="settings-secondary-btn emp-docs-delete" onClick={() => setConfirmDelete(doc)}>Delete</button>}
+              </span>
+            </li>
+          ))}
+          {recDocs.map(doc => (
+            <li key={`rec-${doc.id}`}>
+              <span className="emp-docs-type">From receiving</span>
+              <button type="button" className="emp-docs-name" onClick={() => view(doc, true)} title="Open in a new tab">{doc.name}</button>
+              <span className="emp-docs-meta">
+                {doc.size ? formatFileSize(doc.size) : 'File missing'}
+                {doc.uploadedAt && ` · ${formatUploaded(doc.uploadedAt)}`}
+                {doc.uploadedBy && ` · ${doc.uploadedBy}`}
+                {' · remove it in Invoice Tracker'}
+              </span>
+              <span className="emp-docs-actions">
+                <button type="button" className="settings-secondary-btn" onClick={() => view(doc, true)} disabled={!doc.size}>View</button>
               </span>
             </li>
           ))}

@@ -479,7 +479,7 @@ export default function BarcodeScanner({ onScan, onClose, allowUpload = false, r
             aspectRatio: 1.5,
             formatsToSupport: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
           },
-          (decoded) => handleScan(decoded),
+          (decoded) => handleScan(decoded, { source: 'camera' }), // camera re-reads the same code many times a second
           () => {}
         )
       } catch (err) {

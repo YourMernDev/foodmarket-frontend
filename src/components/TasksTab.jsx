@@ -279,9 +279,49 @@ function TaskCard({ task, deptName, empName, canManage, onComplete, onDelete, on
   )
 }
 
+// Small card on the Task Board. Click opens the full task (TaskCard) in a pop-up.
+function friendlyDue(task) {
+  if (!task.dueDate) return ''
+  const today = new Date(); const d = new Date(`${task.dueDate}T12:00:00`)
+  const dayDiff = Math.round((new Date(d.toDateString()) - new Date(today.toDateString())) / 86400000)
+  const day = dayDiff === 0 ? 'Today' : dayDiff === 1 ? 'Tomorrow' : dayDiff === -1 ? 'Yesterday'
+    : Math.abs(dayDiff) < 7 ? d.toLocaleDateString('en-US', { weekday: 'short' }) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  if (!task.dueTime) return day
+  const [h, m] = task.dueTime.split(':').map(Number)
+  return `${day} ${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''} ${h >= 12 ? 'PM' : 'AM'}`
+}
+
+function BoardCard({ task, assignLabel, deptLabel, done, onOpen }) {
+  const overdue = !done && isPastDue(task)
+  const due = friendlyDue(task)
+  const paused = task.workStatus === 'paused'
+  return (
+    <button type="button" className={`tb-card${task.priority === 'urgent' ? ' urgent' : ''}${overdue ? ' overdue' : ''}${done ? ' done' : ''}`} onClick={onOpen}>
+      <span className="tb-card-title">{done && <span className="tb-check">✓</span>}{task.title}</span>
+      <span className="tb-card-meta">
+        <span className="tb-card-who">{assignLabel}</span>
+        {deptLabel && <span className="tb-card-dept">{deptLabel}</span>}
+      </span>
+      <span className="tb-card-tags">
+        {task.priority === 'urgent' && <span className="tb-tag urgent">Urgent</span>}
+        {overdue && <span className="tb-tag overdue">Overdue</span>}
+        {paused && <span className="tb-tag paused">Paused</span>}
+        {due && !done && <span className={`tb-tag due${overdue ? ' red' : ''}`}>⏱ {due}</span>}
+        {done && task.completedAt && <span className="tb-tag due">{new Date(task.completedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>}
+        {task.type === 'recurring' && <span className="tb-tag" title="Repeats">↻</span>}
+        {task.imagePath && <span className="tb-tag" title="Has a photo">📷</span>}
+      </span>
+    </button>
+  )
+}
+
 export default function TasksTab({ config, dept, session, access, adminOverride = false }) {
   const [tasks, setTasks] = useState(() => readJson(TASKS_KEY, []))
   const [active, setActive] = usePersistedView('tasks', 'active')
+  // Task Board: the task opened in the pop-up, the search box, the ⋮ More menu.
+  const [openTaskId, setOpenTaskId] = useState(null)
+  const [boardSearch, setBoardSearch] = useState('')
+  const [moreMenu, setMoreMenu] = useState(false)
   const [form, setForm] = useState(emptyForm)
   const [formNotice, setFormNotice] = useState('')
   const [completeModal, setCompleteModal] = useState(null)
@@ -1332,61 +1372,59 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* Tabs */}
-      <div className="tc-tabs">
-        <button className={`tc-tab ${active === 'active' ? 'active' : ''}`} onClick={() => setActive('active')}>
-          Active Tasks
+      <div className="tc-tabs tb-tabs">
+        <button className={`tc-tab ${active === 'active' || active === 'create' ? 'active' : ''}`} onClick={() => setActive('active')}>
+          Board
           {regularActive.length > 0 && <span className="nav-badge" style={{ marginLeft: 6 }}>{regularActive.length}</span>}
-        </button>
-        <button className={`tc-tab tc-tab-completed ${active === 'done' ? 'active' : ''}`} onClick={() => setActive('done')}>
-          ✓ Completed
-          {regularDone.length > 0 && <span className="nav-badge" style={{ marginLeft: 6 }}>{regularDone.length}</span>}
         </button>
         <button className={`tc-tab${active === 'delivery' ? ' active' : ''}`} onClick={() => setActive('delivery')}>
           🚚 Delivery
           {openDeliveries.length > 0 && <span className="nav-badge" style={{ marginLeft: 6 }}>{openDeliveries.length}</span>}
         </button>
-        {canCreate && (
-          <button
-            className={`tc-tab${active === 'create' ? ' active' : ''}`}
-            onClick={() => setActive('create')}
-          >
-            + Create Task
-          </button>
-        )}
         {canManageDept && (
           <button className={`tc-tab${active === 'bundles' ? ' active' : ''}`} onClick={() => setActive('bundles')}>
             Bundles
             {bundles.length > 0 && <span className="nav-badge" style={{ marginLeft: 6, background: '#8b5cf6' }}>{bundles.length}</span>}
           </button>
         )}
-        {canManageDept && (
-          <button className={`tc-tab${active === 'trash' ? ' active' : ''}`} onClick={() => { setActive('trash'); loadTrash() }}>
-            🗑 Trash
-            {trashedTasks.length > 0 && <span className="nav-badge" style={{ marginLeft: 6, background: '#6b7280' }}>{trashedTasks.length}</span>}
-          </button>
-        )}
         <button className={`tc-tab${active === 'startTask' ? ' active' : ''}`} onClick={() => setActive('startTask')}>
           ▶ Start Task
         </button>
+        {/* Completed + Trash live in ⋮ More to keep the tab row short. */}
+        <div className="tb-more">
+          <button className={`tc-tab${active === 'done' || active === 'trash' ? ' active' : ''}`} aria-haspopup="menu" aria-expanded={moreMenu}
+            onClick={() => setMoreMenu(v => !v)}>
+            {active === 'done' ? '✓ Completed' : active === 'trash' ? '🗑 Trash' : '⋮ More'}
+          </button>
+          {moreMenu && (
+            <>
+              <div className="tb-menu-backdrop" onClick={() => setMoreMenu(false)} />
+              <div className="tb-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => { setActive('done'); setMoreMenu(false) }}>
+                  ✓ Completed {regularDone.length > 0 && <span className="tb-menu-count">{regularDone.length}</span>}
+                </button>
+                {canManageDept && (
+                  <button type="button" role="menuitem" onClick={() => { setActive('trash'); loadTrash(); setMoreMenu(false) }}>
+                    🗑 Trash {trashedTasks.length > 0 && <span className="tb-menu-count">{trashedTasks.length}</span>}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* ── Active Tasks ───────────────────────────── */}
-      {active === 'active' && (
-        <section className="timeclock-card">
-          <div className="timeclock-card-head">
-            <div>
-              <div className="sec-label">Open Tasks</div>
-              <h3>Active Tasks</h3>
-              {urgentCount > 0 && (
-                <p style={{ color: 'var(--danger)', fontWeight: 600, margin: '4px 0 0' }}>
-                  {urgentCount} urgent task{urgentCount > 1 ? 's' : ''} need{urgentCount === 1 ? 's' : ''} attention
-                </p>
-              )}
+      {(active === 'active' || active === 'create') && (
+        <section className="timeclock-card tb-section">
+          <div className="tb-toolbar">
+            <div className="tb-title">
+              <h3>Task Board</h3>
+              {urgentCount > 0 && <span className="tb-urgent-note">{urgentCount} urgent</span>}
             </div>
-          </div>
-
-          {canManageDept && (
-            <div className="tc-filters">
+            <input type="search" className="tb-search" placeholder="Search tasks…" value={boardSearch} onChange={e => setBoardSearch(e.target.value)} />
+            {canManageDept && (
+            <div className="tc-filters tb-filters">
               {canManageAll && (
                 <label>Department
                   <select value={filterDept} onChange={e => { setFilterDept(e.target.value); setFilterEmployee('all') }}>
@@ -1406,37 +1444,82 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                 </select>
               </label>
             </div>
-          )}
+            )}
+            {canCreate && <button type="button" className="tb-new-btn" onClick={() => setActive('create')}>＋ New task</button>}
+          </div>
 
-          {filteredActive.length === 0 ? (
-            <div className="tc-empty">
-              No active tasks.{canCreate && <> Use <strong>+ Create Task</strong> to add one.</>}
-            </div>
-          ) : (
-            <div className="tasks-list">
-              {filteredActive
-                .sort((a, b) => {
-                  if (a.priority === 'urgent' && b.priority !== 'urgent') return -1
-                  if (b.priority === 'urgent' && a.priority !== 'urgent') return 1
-                  return new Date(b.createdAt) - new Date(a.createdAt)
-                })
-                .map(task => (
-                  <TaskCard
-                    key={task.id}
-                    task={task}
-                    deptName={deptName}
-                    empName={empName}
-                    canManage={canManageTask(task)}
-                    onComplete={() => setCompleteModal({ taskId: task.id, note: '', remainingNote: '', error: '', submitting: false, requireSummary: !canManageTask(task) })}
-                    onEdit={() => startEdit(task)}
-                    onReassign={() => setReassignModal({ taskId: task.id, assignTo: task.assignTo || 'department', departmentId: task.departmentId || '', employeeId: task.employeeId || '' })}
-                    onDelete={() => deleteTask(task.id)}
-                  />
+          {(() => {
+            // To do · In progress · Done today. Same filters as before, plus search.
+            const q = boardSearch.trim().toLowerCase()
+            const matchQ = t => !q || [t.title, t.description, deptName(t.departmentId), t.assignTo === 'employee' ? empName(t.employeeId) : ''].some(v => String(v || '').toLowerCase().includes(q))
+            const working = t => t.workStatus === 'in_progress' || t.workStatus === 'paused'
+            const dueKey = t => (t.dueDate ? `${t.dueDate} ${t.dueTime || '23:59'}` : '9999')
+            const sortOpen = (a, b) => (Number(b.priority === 'urgent') - Number(a.priority === 'urgent'))
+              || (Number(isPastDue(b)) - Number(isPastDue(a))) || dueKey(a).localeCompare(dueKey(b)) || (new Date(b.createdAt) - new Date(a.createdAt))
+            const todayStr = new Date().toDateString()
+            const columns = [
+              { key: 'todo', label: 'To do', tasks: filteredActive.filter(t => !working(t)).filter(matchQ).sort(sortOpen) },
+              { key: 'doing', label: 'In progress', tasks: filteredActive.filter(working).filter(matchQ).sort(sortOpen) },
+              { key: 'done', label: 'Done today', tasks: regularDone.filter(matchesTaskFilters).filter(matchQ)
+                .filter(t => t.completedAt && new Date(t.completedAt).toDateString() === todayStr)
+                .sort((a, b) => new Date(b.completedAt) - new Date(a.completedAt)) },
+            ]
+            const assignLabel = t => (t.assignTo === 'employee' && t.employeeId ? empName(t.employeeId) : 'Whole department')
+            return (
+              <div className="tb-board">
+                {columns.map(col => (
+                  <div key={col.key} className={`tb-col tb-col-${col.key}`}>
+                    <div className="tb-col-head"><span>{col.label}</span><span className="tb-col-count">{col.tasks.length}</span></div>
+                    <div className="tb-col-body">
+                      {col.tasks.map(t => (
+                        <BoardCard key={t.id} task={t} done={col.key === 'done'} assignLabel={assignLabel(t)}
+                          deptLabel={deptName(t.departmentId)} onOpen={() => setOpenTaskId(t.id)} />
+                      ))}
+                      {col.tasks.length === 0 && (
+                        <div className="tb-empty">
+                          {col.key === 'todo' ? (q ? 'Nothing matches.' : <>Nothing to do.{canCreate && <> <button type="button" className="tb-link" onClick={() => setActive('create')}>Add a task</button></>}</>)
+                            : col.key === 'doing' ? 'Nobody is working on a task right now.' : 'Nothing finished yet today.'}
+                        </div>
+                      )}
+                      {col.key === 'done' && regularDone.length > col.tasks.length && (
+                        <button type="button" className="tb-link tb-all-done" onClick={() => setActive('done')}>See all completed ({regularDone.length})</button>
+                      )}
+                    </div>
+                  </div>
                 ))}
-            </div>
-          )}
+              </div>
+            )
+          })()}
         </section>
       )}
+
+      {/* Task pop-up from the board: the full card with all its buttons. */}
+      {openTaskId && (() => {
+        const task = visibleTasks.find(t => t.id === openTaskId)
+        if (!task) return null
+        const isDone = task.status === 'done'
+        const close = () => setOpenTaskId(null)
+        const then = fn => () => { close(); fn() }
+        return (
+          <div className="tb-modal-overlay" onClick={close}>
+            <div className="tb-modal" onClick={e => e.stopPropagation()}>
+              <button type="button" className="tb-modal-close" onClick={close} aria-label="Close">✕</button>
+              <TaskCard
+                task={task}
+                deptName={deptName}
+                empName={empName}
+                canManage={canManageTask(task)}
+                done={isDone}
+                onComplete={isDone ? undefined : then(() => setCompleteModal({ taskId: task.id, note: '', remainingNote: '', error: '', submitting: false, requireSummary: !canManageTask(task) }))}
+                onEdit={isDone ? undefined : then(() => startEdit(task))}
+                onReassign={isDone ? undefined : then(() => setReassignModal({ taskId: task.id, assignTo: task.assignTo || 'department', departmentId: task.departmentId || '', employeeId: task.employeeId || '' }))}
+                onReopen={isDone ? then(() => reopenTask(task.id)) : undefined}
+                onDelete={then(() => deleteTask(task.id))}
+              />
+            </div>
+          </div>
+        )
+      })()}
 
       {/* ── Delivery ───────────────────────────────── */}
       {active === 'delivery' && (
@@ -1555,12 +1638,14 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
 
       {/* ── Create Task ────────────────────────────── */}
       {active === 'create' && canCreate && (
-        <section className="timeclock-card">
+        <div className="tb-modal-overlay" onClick={() => setActive('active')}>
+        <section className="timeclock-card tb-create-modal" onClick={e => e.stopPropagation()}>
           <div className="timeclock-card-head">
             <div>
               <div className="sec-label">New Task</div>
               <h3>Create Task</h3>
             </div>
+            <button type="button" className="tb-modal-close" onClick={() => setActive('active')} aria-label="Close">✕</button>
           </div>
 
           {formNotice && (
@@ -1683,6 +1768,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
             </div>
           </form>
         </section>
+        </div>
       )}
 
       {/* ── Completed Tasks ────────────────────────── */}
