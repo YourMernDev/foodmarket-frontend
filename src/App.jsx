@@ -1,5 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { APP_BASE } from './frontEnd.js'
+// /pos-entry/<invoice id>: one invoice's POS Entry sheet in its own tab (no app shell).
+const PosEntryPage = lazy(() => import('./components/PosEntrySheet.jsx').then(m => ({ default: m.PosEntryPage })))
+const IS_POS_ENTRY_URL = new RegExp(`^${APP_BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pos-entry/\\d+/?$`).test(window.location.pathname)
 import Login from './components/Login.jsx'
 import { IS_FRONT_END_URL, goToFrontEnd, goToBackEnd } from './frontEnd.js'
 import Dashboard from './components/Dashboard.jsx'
@@ -8,6 +12,7 @@ import { SESSION_ENDED_NOTICE, clearSavedSession, onSessionEnded, readSavedSessi
 import TimeClockTab from './components/TimeClockTab.jsx'
 import { API_BASE, fetchConfig, logoutOnServer, autoInventorySync, collectDeviceTrust } from './api.js'
 import { normalizeCatalog } from './catalog.js'
+import { seedMeasurementPermissions } from './permissions.js'
 
 const DEFAULT_CONFIG = {
   configVersion: 3,
@@ -129,6 +134,7 @@ const DEFAULT_CONFIG = {
         { id: 'timeClock.viewOwnDept', label: 'View clock activity for own department' },
         { id: 'timeClock.viewAll', label: 'View all employee clock activity' },
         { id: 'timeClock.payrollExport', label: 'Export payroll CSV' },
+        { id: 'timeClock.viewTotals', label: 'See the total boxes in Hours Summary (Total Hours, Overtime, Extra Shift Hours, Estimated Pay, Needs Fix)' },
         { id: 'timeClock.viewSsn', label: 'View full Social Security numbers' },
         { id: 'timeClock.employeeDocuments', label: 'View and attach employee documents (resume, SSN copy, ID…)' },
         { id: 'timeClock.staffLogins', label: "See own department staff's portal sign-ins" },
@@ -193,7 +199,13 @@ const DEFAULT_CONFIG = {
         { id: 'inventory.invoices.markPaid', label: 'Mark invoices paid' },
         { id: 'inventory.returns.manage', label: 'Manage returns and damage' },
         { id: 'inventory.priceChanges.view', label: 'View price changes' },
-        { id: 'inventory.priceChanges.approve', label: 'Approve price changes' },
+        { id: 'inventory.priceChanges.approve', label: 'Set new retail prices for low-margin items (they go on the POS Entry / price change sheet)' },
+        { id: 'inventory.posEntry', label: 'Do POS entry: see what to change in Markt POS for each invoice, tap Done and let the portal check Markt POS' },
+        { id: 'inventory.count.do', label: 'Inventory Count: scan and count items (blind — never sees the Markt POS number)' },
+        { id: 'inventory.count.manage', label: 'Inventory Count: start/close counts, see results vs Markt POS, decide recounts' },
+        { id: 'inventory.count.viewValues', label: 'Inventory Count: see the $ value of differences' },
+        { id: 'inventory.measurements.view', label: 'Measurements: see which products still need their shipping weight and size' },
+        { id: 'inventory.measurements.enter', label: 'Measurements: enter weight and size, or mark an item as not needing it (also asked while counting in Inventory Count)' },
         { id: 'inventory.sales.view', label: 'View sales connection/imports' },
         { id: 'inventory.reports.view', label: 'View inventory reports' },
       ],
@@ -268,6 +280,60 @@ const DEFAULT_CONFIG = {
         { id: 'finance.viewTotals', label: 'See the amount cards (Overdue, Due This Week, Upcoming, Total Unpaid)' },
         { id: 'finance.edit', label: 'Add and edit vendor invoices in Finance' },
         { id: 'finance.delete', label: 'Remove vendor invoices from Finance' },
+      ],
+    },
+    {
+      id: 'pettyCash',
+      label: 'Petty Cash',
+      permissions: [
+        { id: 'pettyCash.viewSection', label: 'Show Petty Cash in the menu, count the change fund, and record what is given out or added in (saved with your name)' },
+        { id: 'pettyCash.moves', label: 'Give out / Add in money from the petty cash fund (off = count only — for managers)' },
+        { id: 'pettyCash.viewTotals', label: 'See the set amount, what the fund should have, and over / short (off = count without seeing them)' },
+        { id: 'pettyCash.viewHistory', label: 'See everyone’s petty cash counts and give out / add in history (off = only your own)' },
+        { id: 'pettyCash.setAmount', label: 'Change the petty cash set amount and remove wrong give out / add in entries (also needs “See the set amount” above)' },
+      ],
+    },
+    {
+      id: 'refunds',
+      label: 'Refunds',
+      permissions: [
+        { id: 'refunds.create', label: 'Record refunds done at the register (pick the receipt, tick the items, reason, optional photos) and see their own refunds' },
+        { id: 'refunds.viewAll', label: 'See everyone’s refunds with photos (for managers)' },
+      ],
+    },
+    {
+      id: 'customers',
+      label: 'Customers',
+      permissions: [
+        { id: 'customers.viewSection', label: 'Show Customers in the menu: Markt POS customers with their phone, email, birthday, loyalty points, store account balance and what they bought' },
+        { id: 'customers.wallet', label: 'Wallet card: set up the Apple / Google Wallet loyalty card (certificates, design) and email customers their card' },
+      ],
+    },
+    {
+      id: 'newsletter',
+      label: 'Newsletter',
+      permissions: [
+        { id: 'newsletter.viewSection', label: 'Show Newsletter in the menu and see the customer emails, price drops and results (opens, clicks, unsubscribes)' },
+        { id: 'newsletter.edit', label: 'Create and edit customer emails, upload pictures, save templates and send test emails' },
+        { id: 'newsletter.send', label: 'Send or schedule emails to customers, pause / cancel sending, and change newsletter settings' },
+        { id: 'newsletter.contacts', label: 'See the customer email list, add people who said yes, and unsubscribe / re-subscribe people' },
+      ],
+    },
+    {
+      id: 'receipts',
+      label: 'Receipts',
+      permissions: [
+        { id: 'receipts.viewSection', label: 'Show Receipts in the menu and look up Markt POS receipts (totals, cashier, payment type, customer name, the printed receipt)' },
+        { id: 'receipts.email', label: 'Email a receipt to a customer (from the store email, with the store logo)' },
+      ],
+    },
+    {
+      id: 'resources',
+      label: 'Resources',
+      permissions: [
+        { id: 'resources.viewSection', label: 'Show Resources in the menu and watch the staff how-to videos and guides' },
+        { id: 'resources.viewManager', label: 'Also see the manager resources (videos and guides marked “For managers”)' },
+        { id: 'resources.manage', label: 'Add, edit and remove resources, and see who has watched each one' },
       ],
     },
     {
@@ -611,10 +677,37 @@ function normalizeRolePermissions(roles) {
     if (!role._financeSeeded && ['admin_manager', 'office_admin'].includes(role.id)) {
       ['finance.viewSection', 'finance.edit', 'finance.delete'].forEach(p => permissions.add(p))
     }
+    // Petty Cash (new section, 2026-11-28): managers get it once; admins can
+    // add other people per access level afterwards.
+    if (!role._pettyCashSeeded && ['admin_manager', 'store_manager'].includes(role.id)) {
+      ['pettyCash.viewSection', 'pettyCash.viewTotals', 'pettyCash.viewHistory', 'pettyCash.setAmount'].forEach(p => permissions.add(p))
+    }
+    // Give out / Add in got its own toggle (2026-12-04): whoever could already see
+    // the petty cash totals (managers) keeps it; blind counters don't get it.
+    if (!role._pettyCashMovesSeeded && permissions.has('pettyCash.viewTotals')) permissions.add('pettyCash.moves')
+    // POS Entry (2026-12-05): whoever receives or edits invoices does the Markt POS
+    // entry until an admin changes it. Must match posEntryCanDo() in pos-entry.php.
+    if (!role._posEntrySeeded && (permissions.has('inventory.invoices.create') || permissions.has('inventory.invoices.edit'))) {
+      permissions.add('inventory.posEntry')
+    }
+    // Resources (new section, 2026-12-04): everyone watches the staff videos; leads
+    // and managers also see manager ones; managers add / remove. Once only — must
+    // match resourcesPerm() in resources.php and seedAvailabilityPermissions() in Dashboard.jsx.
+    if (!role._resourcesSeeded) {
+      permissions.add('resources.viewSection')
+      if (['admin_manager', 'store_manager', 'department_lead', 'office_admin'].includes(role.id)) permissions.add('resources.viewManager')
+      if (['admin_manager', 'store_manager'].includes(role.id)) permissions.add('resources.manage')
+    }
     // Finance amount cards (Overdue / Due This Week…) got their own toggle
     // later — whoever could already see Finance keeps seeing them.
     if (!role._financeTotalsSeeded && permissions.has('finance.viewSection')) {
       permissions.add('finance.viewTotals')
+    }
+    // Time Clock Hours Summary total boxes got their own toggle (2026-11-26) —
+    // anyone with Time Clock access keeps seeing them until an admin unticks it.
+    // Must match seedAvailabilityPermissions() in Dashboard.jsx.
+    if (!role._tcTotalsSeeded && [...permissions].some(p => p.startsWith('timeClock.'))) {
+      permissions.add('timeClock.viewTotals')
     }
     // Availability (new section, 2026-11-23): everyone can set their own;
     // leads see their department, managers see all and can edit. Once only —
@@ -645,7 +738,7 @@ function normalizeRolePermissions(roles) {
         permissions.add('onlineOrders.viewSection')
       }
     }
-    return { ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true }
+    return seedMeasurementPermissions({ ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _pettyCashSeeded: true, _pettyCashMovesSeeded: true, _resourcesSeeded: true, _posEntrySeeded: true, _tcTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true })
   })
 }
 
@@ -779,7 +872,9 @@ export default function App() {
         setRestoring(false)
       })
     }
-    fetchConfig().then(remote => {
+    // With the saved sign-in the server includes the personal details this person may see
+    // (without one it sends names only), so a reload straight into Settings has them.
+    fetchConfig(saved?.token).then(remote => {
       if (remote) {
         // Live backend — use server config, clear any stale local override
         localStorage.removeItem('staff_config_override')
@@ -878,6 +973,10 @@ export default function App() {
   }
 
   if (wrongSide || !dept) return null   // redirect to the right side, or sign-out, is on its way
+
+  if (IS_POS_ENTRY_URL && !session.frontEnd) {
+    return <Suspense fallback={<div className="app-loading" />}><PosEntryPage session={session} /></Suspense>
+  }
 
   return (
     <>

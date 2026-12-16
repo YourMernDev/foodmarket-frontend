@@ -11,6 +11,7 @@ import DateRangePicker from './DateRangePicker.jsx'
 // The parent TimeClockTab owns the open-shifts list so the Schedule grid can
 // show release / picked-up labels from the same data.
 import { useEffect, useMemo, useState } from 'react'
+import { coversShift, outsideReason, useScheduleAvailability } from '../availabilityUtils.js'
 import { fetchMyUpcomingShifts, fetchOpenShiftDetail, fetchOpenShiftEmails, fetchOpenShiftOvertimeCheck, fetchShiftChanges, markShiftAttendance, openShiftAction, requestShiftChange, requestShiftRelease, resendOpenShiftEmails, shiftChangeAction } from '../api.js'
 
 export const OPEN_SHIFT_ACTIVE = ['Pending Approval', 'Open']
@@ -62,6 +63,32 @@ function notificationText(n) {
   return ` ${bits.join(', ')}.${n.failed || n.error ? ` Notification failed: ${n.error || 'see View → Notifications'}` : ''}`
 }
 
+// Optional "email the employee" tick on manager changes. Off by default — the
+// manager decides each time whether the people involved get an email.
+function namesText(names) {
+  const list = names.filter(Boolean)
+  return list.length <= 1 ? (list[0] || 'the employee') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
+}
+
+function EmailChoice({ checked, onChange, names }) {
+  return (
+    <label className="tc-os-email-choice">
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
+      <span>✉ Email {namesText(names)} about this change</span>
+    </label>
+  )
+}
+
+// Result line for the shift-change emails ({results: [{name, status, error}]}).
+function shiftEmailText(n) {
+  if (!n) return ''
+  const bits = (n.results || []).map(r => r.status === 'sent' ? `Emailed ${r.name}.`
+    : r.status === 'skipped' ? `${r.name} has no email on file — not emailed.`
+    : `Email to ${r.name} failed${r.error ? `: ${r.error}` : ''}.`)
+  if (!bits.length && n.error) bits.push(`Email failed: ${n.error}`)
+  return bits.length ? ` ${bits.join(' ')}` : ''
+}
+
 export function OpenShiftStatusPill({ status }) {
   return <span className={`tc-pill ${STATUS_PILL[status] || 'neutral'}`}>{status}</span>
 }
@@ -109,6 +136,34 @@ export function overlappingShifts(shifts, item, employeeId) {
     toMinutes(s.startTime) < toMinutes(item.endTime) &&
     toMinutes(s.endTime) > toMinutes(item.startTime)
   )
+}
+
+// Availability (Schedule section) on a candidate list: tags each one
+// 'yes' | 'no' | 'unset', adds a "not available" hint, and sorts free people
+// first. Shared by Reassign Shift and Open Shifts → Assign Manually.
+function withAvailability(candidates, availability, item) {
+  const rank = { yes: 0, unset: 1, no: 2 }
+  return candidates
+    .map(c => {
+      const entry = availability?.[c.eid]
+      const av = coversShift(entry, item.date, item.startTime, item.endTime)
+      const hints = av === 'no' ? [outsideReason(entry, item.date).replace(/^Only available/, 'available only'), ...c.hints] : c.hints
+      return { ...c, av, hints }
+    })
+    .sort((a, b) => ((a.hints.length > 0) - (b.hints.length > 0)) || (rank[a.av] - rank[b.av])
+      || (a.hints.length - b.hints.length) || (Number(b.sameDept) - Number(a.sameDept)) || a.name.localeCompare(b.name))
+}
+
+// <option>s grouped: Available · No availability set · Conflicts / not available.
+function CandidateOptions({ candidates, showGroups }) {
+  const option = c => <option key={c.eid} value={c.eid}>{c.av === 'yes' && !c.hints.length ? '✓ ' : ''}{c.name} ({c.eid}){c.hints.length ? ` — ⚠ ${c.hints.join(', ')}` : ''}</option>
+  if (!showGroups) return candidates.map(option)
+  const groups = [
+    ['Available', candidates.filter(c => !c.hints.length && c.av === 'yes')],
+    ['No availability set', candidates.filter(c => !c.hints.length && c.av !== 'yes')],
+    ['Not available or busy', candidates.filter(c => c.hints.length)],
+  ].filter(([, list]) => list.length)
+  return groups.map(([label, list]) => <optgroup key={label} label={label}>{list.map(option)}</optgroup>)
 }
 
 function shiftHasStarted(item) {
@@ -288,7 +343,9 @@ export function ReleaseShiftModal({ shift, employeeName, departmentName, token, 
 // can't be released, so it can only be recorded (who covered it) instead.
 const REASSIGN_REASONS = ['Called out', 'Sick', 'Emergency', 'No show', 'Other']
 
-export function ReassignShiftModal({ shift, employeeName, departmentName, employees = [], schedules = [], me, token, onClose, onChanged, onAttendanceSaved }) {
+export function ReassignShiftModal({ shift, employeeName, departmentName, employees = [], schedules = [], me, token, onClose, onChanged, onAttendanceSaved, onStale }) {
+  // Fresh availability for this one day (the grid's copy may be a different week).
+  const avail = useScheduleAvailability(token, shift.date, shift.date, Boolean(token))
   const started = hoursUntilStart(shift) <= 0
   const [mode, setMode] = useState(started ? 'record' : 'assign') // assign | open | record
   const [reason, setReason] = useState('Called out')
@@ -299,14 +356,15 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
   const [overridable, setOverridable] = useState(false)
   const [confirmOverride, setConfirmOverride] = useState(false)
   const [overtime, setOvertime] = useState(null)
+  const [notify, setNotify] = useState(false) // "Email ..." — manager's choice, off by default
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
 
-  const candidates = employees
+  const baseCandidates = employees
     .filter(e => e.active !== false)
     .filter(e => String(e.employeeId || e.id) !== String(shift.employeeId))
-    .filter(e => mode === 'record' || me?.canManageAll || e.departmentId === me?.canManageDept)
+    .filter(e => mode === 'record' || me?.canManageAll || (me?.canManageDepts || [me?.canManageDept]).includes(e.departmentId))
     .map(e => {
       const eid = String(e.employeeId || e.id)
       const hints = []
@@ -316,7 +374,7 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
       if (shift.workArea && e.workArea && e.workArea.toLowerCase() !== shift.workArea.toLowerCase()) hints.push(`role ${e.workArea}`)
       return { eid, name: e.name || e.displayName || eid, sameDept: e.departmentId === shift.departmentId, hints }
     })
-    .sort((a, b) => (a.hints.length - b.hints.length) || (Number(b.sameDept) - Number(a.sameDept)) || a.name.localeCompare(b.name))
+  const candidates = withAvailability(baseCandidates, avail.people, shift)
   const nameOf = eid => candidates.find(c => c.eid === eid)?.name || eid
   const reasonText = `${reason}${note.trim() ? ` — ${note.trim()}` : ''}`
 
@@ -353,9 +411,11 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
           status: employeeId ? 'Covered' : reason === 'Other' ? 'Called out' : reason,
           coveredByEmployeeId: employeeId,
           notes: reasonText,
+          notify,
         })
         onAttendanceSaved?.(result.schedule)
-        setDone(employeeId ? `Recorded: ${nameOf(employeeId)} covered this shift.` : `Recorded as ${reason === 'Other' ? 'Called out' : reason}.`)
+        setDone((employeeId ? `Recorded: ${nameOf(employeeId)} covered this shift.` : `Recorded as ${reason === 'Other' ? 'Called out' : reason}.`)
+          + (notify ? shiftEmailText(result.notifications) : ' No email sent.'))
       } else if (mode === 'open') {
         const id = await ensureRelease()
         const updated = await openShiftAction(token, id, 'approve')
@@ -368,12 +428,21 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
           employeeId,
           note: reasonText,
           overrideConflicts: Boolean(overridable && confirmOverride),
+          notify,
         })
         onChanged?.(updated, 'assign')
-        setDone(`Shift reassigned to ${nameOf(employeeId)}. It now shows on their schedule as a Picked Up Shift.`)
+        setDone(`Shift reassigned to ${nameOf(employeeId)}. It now shows on their schedule as a Picked Up Shift.`
+          + (notify ? notificationText(updated?._notifications) : ' No email sent.'))
       }
     } catch (err) {
-      setError(err.message)
+      // The shift this dialog was opened on no longer exists as that row
+      // (changed by someone else, or the page is out of date).
+      if (/schedule not found|shift not found/i.test(err.message || '')) {
+        setError('This shift was changed since the page loaded, so nothing was saved. The schedule has been refreshed — close this and click the shift again.')
+        onStale?.()
+      } else {
+        setError(err.message)
+      }
       setConflicts(err.conflicts || [])
       setOverridable(Boolean(err.overridable))
       setConfirmOverride(false)
@@ -426,11 +495,13 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
               <label>{mode === 'assign' ? 'Give the shift to' : <span>Covered by <span className="tc-optional-label">(optional)</span></span>}
                 <select value={employeeId} onChange={e => pickEmployee(e.target.value)}>
                   <option value="">{mode === 'assign' ? 'Select an employee…' : 'Nobody covered'}</option>
-                  {candidates.map(c => (
-                    <option key={c.eid} value={c.eid}>{c.name} ({c.eid}){c.hints.length ? ` — ⚠ ${c.hints.join(', ')}` : ''}</option>
-                  ))}
+                  <CandidateOptions candidates={candidates} showGroups={avail.loaded} />
                 </select>
               </label>
+            )}
+            {mode !== 'open' && (
+              <EmailChoice checked={notify} onChange={setNotify}
+                names={[employeeName || shift.employeeId, employeeId ? nameOf(employeeId) : '']} />
             )}
             {error && <p className="tc-notice warn">{error}</p>}
             {mode === 'assign' && <ConflictList conflicts={conflicts} />}
@@ -708,6 +779,7 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
   const [noteText, setNoteText] = useState('')
   const [claiming, setClaiming] = useState(null) // { item, error }
   const [assigning, setAssigning] = useState(null) // { item, employeeId, note, conflicts, overridable, confirmOverride, error }
+  const assignAvail = useScheduleAvailability(session?.token, assigning?.item?.date, assigning?.item?.date, Boolean(assigning))
   const [cancellingClaim, setCancellingClaim] = useState(null) // { item, mode, note, conflicts, confirmOverride, error }
   const [busyId, setBusyId] = useState(null)
   const [notice, setNotice] = useState('')
@@ -723,7 +795,7 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
   const today = new Date().toLocaleDateString('en-CA')
   const myId = me?.employeeId || ''
   const isManager = Boolean(me?.canManageAll || me?.canManageDept)
-  const canManageRow = item => Boolean(me?.canManageAll || (me?.canManageDept && me.canManageDept === item.departmentId))
+  const canManageRow = item => Boolean(me?.canManageAll || (me?.canManageDepts || (me?.canManageDept ? [me.canManageDept] : [])).includes(item.departmentId))
 
   const nameOf = id => {
     if (!id) return ''
@@ -755,12 +827,14 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
   }
   useEffect(loadChanges, [token])
 
-  async function runChangeAction(change, action, note = '') {
+  async function runChangeAction(change, action, note = '', notify = false) {
     setBusyId(`chg_${change.id}`)
     try {
-      await shiftChangeAction(token, change.id, action, { note })
+      const result = await shiftChangeAction(token, change.id, action, { note, notify })
       const verb = { approve: 'approved — the schedule now shows the new hours', reject: 'rejected', cancel: 'cancelled' }[action]
-      setNotice({ text: `Hours change for ${fmtDate(change.date)} ${verb}.`, warn: false })
+      const n = result?._notifications
+      const emailNote = action === 'cancel' ? '' : notify ? shiftEmailText(n) : ' No email sent.'
+      setNotice({ text: `Hours change for ${fmtDate(change.date)} ${verb}.${emailNote}`, warn: Boolean(n?.failed || n?.error) })
       loadChanges()
       loadMyShifts()
       if (action === 'approve') onReload?.()
@@ -905,9 +979,10 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
         employeeId: a.employeeId,
         note: a.note || '',
         overrideConflicts: Boolean(a.overridable && a.confirmOverride),
+        notify: Boolean(a.notify),
       })
       setAssigning(null)
-      afterChange(updated, 'assign', `Shift ${fmtDate(a.item.date)} assigned to ${nameOf(a.employeeId)}.`)
+      afterChange(updated, 'assign', `Shift ${fmtDate(a.item.date)} assigned to ${nameOf(a.employeeId)}.${a.notify ? '' : ' No email sent.'}`)
     } catch (err) {
       if (err.code === 'not_available') { setAssigning(null); setNotice('This shift is no longer available.'); onReload?.() }
       else setAssigning({ ...a, error: err.message, conflicts: err.conflicts, overridable: err.overridable, confirmOverride: false })
@@ -971,11 +1046,11 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
 
   // Assign candidates, with a conflict hint from the schedules the manager
   // already has loaded (the server re-checks regardless).
-  const assignCandidates = assigning
+  const assignBase = assigning
     ? employees
         .filter(e => e.active !== false)
         .filter(e => String(e.employeeId || e.id) !== String(assigning.item.originalEmployeeId))
-        .filter(e => me?.canManageAll || e.departmentId === me?.canManageDept)
+        .filter(e => me?.canManageAll || (me?.canManageDepts || [me?.canManageDept]).includes(e.departmentId))
         .map(e => {
           const eid = String(e.employeeId || e.id)
           const hints = []
@@ -985,8 +1060,8 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
           if (assigning.item.workArea && e.workArea && e.workArea.toLowerCase() !== assigning.item.workArea.toLowerCase()) hints.push(`role ${e.workArea}`)
           return { eid, name: e.name || eid, sameDept: e.departmentId === assigning.item.departmentId, hints }
         })
-        .sort((a, b) => (a.hints.length - b.hints.length) || (Number(b.sameDept) - Number(a.sameDept)) || a.name.localeCompare(b.name))
     : []
+  const assignCandidates = assigning ? withAvailability(assignBase, assignAvail.people, assigning.item) : []
 
   function rowActions(item) {
     const manage = canManageRow(item)
@@ -1264,9 +1339,9 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
                             <>
                               <button className="btn-primary-sm" type="button" disabled={busyId === `chg_${c.id}` || ownRequest}
                                 title={ownRequest ? 'You cannot approve your own hours change' : ''}
-                                onClick={() => runChangeAction(c, 'approve')}>Approve</button>
+                                onClick={() => setChangeNote({ change: c, action: 'approve', note: '', notify: false })}>Approve</button>
                               <button className="settings-danger-btn" type="button" disabled={busyId === `chg_${c.id}`}
-                                onClick={() => setChangeNote({ change: c, action: 'reject', note: '' })}>Reject</button>
+                                onClick={() => setChangeNote({ change: c, action: 'reject', note: '', notify: false })}>Reject</button>
                             </>
                           )}
                           {c.status === 'Pending Approval' && c.employeeId === myId && (
@@ -1434,18 +1509,24 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
         <div className="tc-cell-modal-overlay" onClick={() => setChangeNote(null)}>
           <div className="tc-cell-modal tc-os-modal" onClick={e => e.stopPropagation()}>
             <div className="tc-cell-modal-head">
-              <strong>Reject Hours Change</strong>
+              <strong>{changeNote.action === 'approve' ? 'Approve Hours Change' : 'Reject Hours Change'}</strong>
               <button className="tc-cell-modal-close" type="button" onClick={() => setChangeNote(null)}>✕</button>
             </div>
             <p className="muted-small">
-              {changeNote.change.employeeName || changeNote.change.employeeId}, {fmtDate(changeNote.change.date)}: keeps {fmtTime(changeNote.change.originalStart)} – {fmtTime(changeNote.change.originalEnd)}.
+              {changeNote.change.employeeName || changeNote.change.employeeId}, {fmtDate(changeNote.change.date)}: {changeNote.action === 'approve'
+                ? <>{fmtTime(changeNote.change.originalStart)} – {fmtTime(changeNote.change.originalEnd)} → <strong>{fmtTime(changeNote.change.requestedStart)} – {fmtTime(changeNote.change.requestedEnd)}</strong>.</>
+                : <>keeps {fmtTime(changeNote.change.originalStart)} – {fmtTime(changeNote.change.originalEnd)}.</>}
             </p>
-            <label><span>Reason <span className="tc-optional-label">(optional)</span></span>
+            <label><span>{changeNote.action === 'approve' ? 'Note' : 'Reason'} <span className="tc-optional-label">(optional)</span></span>
               <textarea rows={2} maxLength={500} value={changeNote.note} onChange={e => setChangeNote({ ...changeNote, note: e.target.value })} />
             </label>
+            <EmailChoice checked={Boolean(changeNote.notify)} onChange={v => setChangeNote({ ...changeNote, notify: v })}
+              names={[changeNote.change.employeeName || changeNote.change.employeeId]} />
             <div className="tc-cell-modal-actions">
-              <button className="settings-danger-btn" type="button" disabled={busyId === `chg_${changeNote.change.id}`}
-                onClick={async () => { if (await runChangeAction(changeNote.change, 'reject', changeNote.note)) setChangeNote(null) }}>Reject Request</button>
+              <button className={changeNote.action === 'approve' ? 'btn-primary-sm' : 'settings-danger-btn'} type="button" disabled={busyId === `chg_${changeNote.change.id}`}
+                onClick={async () => { if (await runChangeAction(changeNote.change, changeNote.action, changeNote.note, Boolean(changeNote.notify))) setChangeNote(null) }}>
+                {changeNote.action === 'approve' ? 'Approve New Hours' : 'Reject Request'}
+              </button>
               <button className="settings-secondary-btn" type="button" onClick={() => setChangeNote(null)}>Back</button>
             </div>
           </div>
@@ -1675,14 +1756,14 @@ export default function OpenShiftsTab({ config, session, employees, schedules = 
             <label>Assign to
               <select value={assigning.employeeId} onChange={e => pickAssignee(e.target.value)}>
                 <option value="">Select an employee…</option>
-                {assignCandidates.map(c => (
-                  <option key={c.eid} value={c.eid}>{c.name} ({c.eid}){c.hints.length ? ` — ⚠ ${c.hints.join(', ')}` : ''}</option>
-                ))}
+                <CandidateOptions candidates={assignCandidates} showGroups={assignAvail.loaded} />
               </select>
             </label>
             <label><span>Note <span className="tc-optional-label">(optional)</span></span>
               <input value={assigning.note} maxLength={500} onChange={e => setAssigning({ ...assigning, note: e.target.value })} />
             </label>
+            <EmailChoice checked={Boolean(assigning.notify)} onChange={v => setAssigning({ ...assigning, notify: v })}
+              names={[assigning.employeeId ? nameOf(assigning.employeeId) : '', assigning.item.originalEmployeeName || assigning.item.originalEmployeeId]} />
             {assigning.error && <p className="tc-notice warn">{assigning.error}</p>}
             <ConflictList conflicts={assigning.conflicts} />
             <OvertimeWarning check={assigning.overtime} who={`${nameOf(assigning.employeeId)}'s`} />

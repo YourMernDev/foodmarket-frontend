@@ -28,11 +28,15 @@ const STORAGE_PREFIX = 'orvion_table_cols_v1:'
 // Room reserved for each column without a fixed width when working out a table's minimum width.
 const FLEX_COLUMN_MIN_WIDTH = 220
 
-function readHidden(key) {
+// Nothing saved yet → columns marked `defaultHidden: true` start hidden (the ⋮ menu can show them).
+function readHidden(key, columns = []) {
+  const defaults = () => new Set(columns.filter(c => c.defaultHidden && !c.locked).map(c => c.id))
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_PREFIX + key) || '[]')
+    const raw = localStorage.getItem(STORAGE_PREFIX + key)
+    if (raw == null) return defaults()
+    const saved = JSON.parse(raw)
     return new Set(Array.isArray(saved) ? saved : [])
-  } catch { return new Set() }
+  } catch { return defaults() }
 }
 
 function writeHidden(key, hidden) {
@@ -47,9 +51,9 @@ function cx(...parts) {
 // added later shows up by default. Returns the columns to render and a ready-made
 // ⋮ menu element to place wherever the section's corner controls live.
 export function useTableColumns(storageKey, columns) {
-  const [state, setState] = useState(() => ({ key: storageKey, hidden: readHidden(storageKey) }))
+  const [state, setState] = useState(() => ({ key: storageKey, hidden: readHidden(storageKey, columns) }))
   // If the same component is reused for a different table (key changes), re-read.
-  const hidden = state.key === storageKey ? state.hidden : readHidden(storageKey)
+  const hidden = state.key === storageKey ? state.hidden : readHidden(storageKey, columns)
 
   const options = columns.filter(c => !c.locked && c.label)
   const visible = columns.filter(c => c.locked || !hidden.has(c.id))
@@ -169,8 +173,9 @@ export default function DataTable({
 }) {
   const clickable = typeof onRowClick === 'function'
   // Fixed-width columns plus room for each flexible one — so hiding a column via the ⋮ menu also shrinks the minimum.
-  const fixedTotal = columns.reduce((sum, c) => sum + (c.width || 0), 0)
-  const flexCount = columns.filter(c => !c.width).length
+  // (A percentage width like '15%' counts as flexible here.)
+  const fixedTotal = columns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0)
+  const flexCount = columns.filter(c => typeof c.width !== 'number').length
   const effectiveMinWidth = minWidth ?? (fixedTotal ? fixedTotal + flexCount * FLEX_COLUMN_MIN_WIDTH : 0)
   return (
     <div className={cx('orv-table-wrap', wrapClassName)}>

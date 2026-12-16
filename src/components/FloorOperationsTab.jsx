@@ -6,7 +6,8 @@ import FloorRequests from './FloorRequests.jsx'
 import FloorIssues from './FloorIssues.jsx'
 import FloorCompleted from './FloorCompleted.jsx'
 const FloorMap = lazy(() => import('./FloorMap.jsx'))
-import { fetchFloorOverview, fetchFloorDeliveries, createFloorDelivery, fetchFloorLocations, fetchInventoryVendors } from '../api.js'
+const ReceivingVerify = lazy(() => import('./ReceivingVerify.jsx'))
+import { fetchFloorOverview, fetchFloorDeliveries, createFloorDelivery, fetchFloorLocations, fetchInventoryVendors, fetchReceivingChecks } from '../api.js'
 import { floorPillClass, floorLabel, fmtDateTime, employeeOptions } from '../floor.js'
 import { usePersistedView } from '../persistedView.js'
 
@@ -50,6 +51,9 @@ export default function FloorOperationsTab({ config, dept, session, access, admi
       {active === 'overview' && (
         <FloorOverview token={token} config={config} access={access} adminOverride={adminOverride} toast={toast} onOpenDelivery={openDelivery} refreshSignal={refreshSignal} onNavigate={setActive} />
       )}
+      {active === 'receiving' && (adminOverride || ['floor.deliveries.receive', 'inventory.invoices.create', 'inventory.invoices.edit'].some(p => access?.has?.(p))) && (
+        <FloorDeliveryChecks token={token} toast={toast} />
+      )}
       {active === 'receiving' && (
         <FloorReceiving token={token} config={config} access={access} adminOverride={adminOverride} toast={toast} onOpenDelivery={openDelivery} refreshSignal={refreshSignal} onChanged={bump} />
       )}
@@ -87,10 +91,23 @@ export default function FloorOperationsTab({ config, dept, session, access, admi
 }
 
 function StatCard({ label, value, tone }) {
+  const n = Number(value || 0)
   return (
-    <div className="floor-stat-card" style={tone ? { borderTopColor: tone } : undefined}>
+    <div className={`floor-stat-card${n === 0 ? ' is-zero' : ''}`} style={tone ? { '--floor-tone': tone } : undefined}>
       <span>{label}</span>
-      <strong>{value}</strong>
+      <strong>{n}</strong>
+    </div>
+  )
+}
+
+function OverviewBox({ title, count, children }) {
+  return (
+    <div className="floor-ov-box">
+      <div className="floor-ov-box-head">
+        <span>{title}</span>
+        {count > 0 && <em>{count}</em>}
+      </div>
+      <div className="floor-ov-box-body">{children}</div>
     </div>
   )
 }
@@ -114,7 +131,7 @@ function FloorOverview({ token, config, access, adminOverride, toast, onOpenDeli
 
   const c = data.counts
   return (
-    <section className="inv-panel inv-sheet-panel">
+    <section className="inv-panel inv-sheet-panel floor-ov">
       <div className="floor-card-grid">
         <StatCard label="Expected Deliveries" value={c.expected} />
         <StatCard label="Arrived Today" value={c.arrivedToday} tone="#0891b2" />
@@ -127,9 +144,9 @@ function FloorOverview({ token, config, access, adminOverride, toast, onOpenDeli
         <StatCard label="Completed Today" value={c.completedToday} tone="#16a34a" />
       </div>
 
-      <div className="floor-section-grid">
-        <div>
-          <div className="inv-drawer-section-label">Active Deliveries</div>
+      <div className="floor-ov-columns">
+        <div className="floor-ov-col">
+          <OverviewBox title="Active deliveries" count={data.activeDeliveries.length}>
           {data.activeDeliveries.length === 0 && <div className="floor-empty-note">Nothing active right now.</div>}
           {data.activeDeliveries.map(d => (
             <div key={d.id} className="floor-list-item" onClick={() => onOpenDelivery(d.id)}>
@@ -144,10 +161,20 @@ function FloorOverview({ token, config, access, adminOverride, toast, onOpenDeli
               </div>
             </div>
           ))}
+          </OverviewBox>
+
+          <OverviewBox title="Deliveries blocked by issues" count={data.blockedDeliveries.length}>
+          {data.blockedDeliveries.length === 0 && <div className="floor-empty-note">No blocked deliveries.</div>}
+          {data.blockedDeliveries.map(d => (
+            <div key={d.id} className="floor-list-item" onClick={() => onOpenDelivery(d.id)}>
+              <div className="floor-list-item-top"><span>{d.vendorName || 'Delivery'} #{d.id}</span><span className="inv-status-pill floor-pill-danger">Issues</span></div>
+            </div>
+          ))}
+          </OverviewBox>
         </div>
 
-        <div>
-          <div className="inv-drawer-section-label">My Assigned Tasks</div>
+        <div className="floor-ov-col">
+          <OverviewBox title="My assigned tasks" count={data.myTasks.length}>
           {data.myTasks.length === 0 && <div className="floor-empty-note">Nothing assigned to you.</div>}
           {data.myTasks.map(t => (
             <div key={t.id} className="floor-list-item" style={{ cursor: 'default' }}>
@@ -158,8 +185,9 @@ function FloorOverview({ token, config, access, adminOverride, toast, onOpenDeli
               {t.dueDate && <div className="floor-list-item-sub"><span>Due {t.dueDate}</span></div>}
             </div>
           ))}
+          </OverviewBox>
 
-          <div className="inv-drawer-section-label">Requests Needing Floor Action</div>
+          <OverviewBox title="Requests needing floor action" count={data.requestsForFloor.length}>
           {data.requestsForFloor.length === 0 && <div className="floor-empty-note">None right now.</div>}
           {data.requestsForFloor.map(r => (
             <div key={r.id} className="floor-list-item" onClick={() => r.deliveryId && onOpenDelivery(r.deliveryId)}>
@@ -169,29 +197,79 @@ function FloorOverview({ token, config, access, adminOverride, toast, onOpenDeli
               </div>
             </div>
           ))}
-        </div>
-      </div>
+          </OverviewBox>
 
-      <div className="floor-section-grid">
-        <div>
-          <div className="inv-drawer-section-label">Deliveries Blocked by Issues</div>
-          {data.blockedDeliveries.length === 0 && <div className="floor-empty-note">No blocked deliveries.</div>}
-          {data.blockedDeliveries.map(d => (
-            <div key={d.id} className="floor-list-item" onClick={() => onOpenDelivery(d.id)}>
-              <div className="floor-list-item-top"><span>{d.vendorName || 'Delivery'} #{d.id}</span><span className="inv-status-pill floor-pill-danger">Issues</span></div>
-            </div>
-          ))}
-        </div>
-        <div>
-          <div className="inv-drawer-section-label">Recent Activity</div>
+          <OverviewBox title="Recent activity">
           <ul className="floor-timeline">
             {data.recentActivity.length === 0 && <li className="floor-empty-note">No recent activity.</li>}
             {data.recentActivity.map(ev => (
               <li key={ev.id}><time>{fmtDateTime(ev.createdAt)}</time><strong>{ev.employeeName}</strong> — {ev.action}{ev.details ? `: ${ev.details}` : ''}</li>
             ))}
           </ul>
+          </OverviewBox>
         </div>
       </div>
+    </section>
+  )
+}
+
+// Floor staff check a delivery against the invoice the office already entered in
+// Receive Invoice: pick it from the list (or type / scan the invoice # off the paper),
+// then scan every case. Counts only, no prices. Opens the same Scan to verify screen
+// the Invoice Tracker uses (beeps + spoken counts, not-on-invoice cases logged).
+const fmtCases = v => { const n = Number(v || 0); return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') }
+
+function FloorDeliveryChecks({ token, toast }) {
+  const [rows, setRows] = useState(null)
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const [openId, setOpenId] = useState(null)
+
+  useEffect(() => { const t = setTimeout(() => setQuery(search.trim()), 300); return () => clearTimeout(t) }, [search])
+  const load = useCallback(async () => {
+    const res = await fetchReceivingChecks(token, query)
+    if (res.ok) setRows(res.invoices || [])
+    else { setRows([]); toast?.error(res.error || 'Could not load invoices to check') }
+  }, [token, query])
+  useEffect(() => { load() }, [load])
+
+  return (
+    <section className="inv-panel inv-sheet-panel fdc-panel">
+      <div className="inv-tracker-head">
+        <div><div className="inv-kicker">Delivery came in?</div><h3>Check a delivery</h3></div>
+      </div>
+      <p className="fdc-help">Pick the invoice, then scan every case. Each scan counts one case, beeps, and says the count out loud.</p>
+      <input className="inv-input fdc-search" value={search} onChange={e => setSearch(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') { setQuery(search.trim()); if (rows?.length === 1) setOpenId(rows[0].id) } }}
+        placeholder="Type or scan the invoice # (or vendor)" aria-label="Invoice number or vendor" inputMode="search" />
+      {rows === null && <div className="floor-empty-note">Loading…</div>}
+      {rows && rows.length === 0 && (
+        <div className="floor-empty-note">{query ? `No invoice matches “${query}”. Ask the office to enter it in Receive Invoice first.` : 'No deliveries waiting. The office marks an invoice “Goods not here yet” when they enter it.'}</div>
+      )}
+      <div className="fdc-list">
+        {(rows || []).map(r => {
+          const done = r.delivery_status === 'verified'
+          const flags = Number(r.verify_short || 0) + Number(r.verify_extra || 0) + Number(r.verify_unexpected || 0)
+          const started = !done && (Number(r.counted_cases) > 0 || Number(r.extra_count) > 0)
+          return (
+            <button key={r.id} type="button" className={`fdc-card${done ? ' done' : started ? ' started' : ''}`} onClick={() => setOpenId(r.id)}>
+              <span className="fdc-vendor">{r.vendor_name || 'Vendor'}</span>
+              <span className="fdc-inv">#{r.invoice_number}</span>
+              <span className="fdc-meta">
+                {done
+                  ? (flags ? `✓ Checked · ${flags} to look at` : '✓ Checked · all matched')
+                  : `${fmtCases(r.counted_cases)} of ${fmtCases(r.expected_cases)} cases · ${r.line_count} item${Number(r.line_count) === 1 ? '' : 's'}`}
+              </span>
+              <span className={`fdc-pill${done ? ' done' : started ? ' started' : ''}`}>{done ? 'Checked' : started ? 'In progress' : 'Waiting'}</span>
+            </button>
+          )
+        })}
+      </div>
+      {openId && (
+        <Suspense fallback={null}>
+          <ReceivingVerify token={token} invoiceId={openId} onClose={() => { setOpenId(null); load() }} />
+        </Suspense>
+      )}
     </section>
   )
 }

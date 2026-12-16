@@ -2,7 +2,7 @@ import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import {
-  API_BASE, updateOrderStatus, updateFulfillmentStatus, fetchOrderNotes, postOrderNote, deleteOrderNote, editOrderNote,
+  API_BASE, updateOrderStatus, updateFulfillmentStatus, sendOrderPrices, fetchOrderNotes, postOrderNote, deleteOrderNote, editOrderNote,
   fetchOrderSubstitutions, markOrderItemSubstitution, fetchSubstitutionSuggestions, selectOrderSubstitute, fetchInventoryProducts,
   fetchAllSubstitutions, completeOrderSubstitution, cancelOrderSubstitution,
 } from '../api.js'
@@ -280,7 +280,8 @@ async function downloadOrdersPdf(orders, cols) {
   doc.save(`orders-export-${new Date().toISOString().slice(0, 10)}.pdf`)
 }
 
-function toDateStr(d) { return d.toISOString().slice(0, 10) }
+// Local date: toISOString() is UTC, so evening "Today" / week ranges were a day ahead.
+function toDateStr(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 function quickDates() {
   const today = new Date()
   const dow = today.getDay()
@@ -798,6 +799,7 @@ export default function OrdersTab({ orders, dept, access, token, loading, onRefr
                     savedProgress={fulfillProgress[selectedOrder.id]}
                     onProgressChange={(checkedItems, packages, scanCounts, manualPrices) => saveProgress(selectedOrder.id, checkedItems, packages, scanCounts, manualPrices)}
                     onSubstitutionChange={refreshSubFeed}
+                    onPriceUpdated={onRefresh}
                     onNavigateToSubstitution={navigateToSubstitution}
                   />
                 </div>
@@ -1320,7 +1322,7 @@ function OrderRow({ order, dept, cols, view, token, canViewTotal, canViewCustome
   )
 }
 
-function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, canViewCustomer, canFulfillOrders, canUpdateStatus, onAdvance, onArchive, onTrash, onPermanentDelete, canDelete, canArchive, canTrash, canPermanentDelete, selected, onToggleSelected, busy, savedProgress, onProgressChange, onSubstitutionChange, onNavigateToSubstitution }) {
+function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, canViewCustomer, canFulfillOrders, canUpdateStatus, onAdvance, onArchive, onTrash, onPermanentDelete, canDelete, canArchive, canTrash, canPermanentDelete, selected, onToggleSelected, busy, savedProgress, onProgressChange, onSubstitutionChange, onNavigateToSubstitution, onPriceUpdated }) {
   const fStatus = order.fulfillment_status || (order.wc_status === 'on-hold' ? 'pending' : null)
   const next = fStatus ? FULFILL_NEXT[fStatus] : null
   const toast = useToast()
@@ -1354,6 +1356,9 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
   const [substitutions, setSubstitutions] = useState([])
   const [subBusy, setSubBusy] = useState({})
   const [revertKey, setRevertKey] = useState(null)
+  const [priceConfirm, setPriceConfirm] = useState(false)
+  const [sendingPrices, setSendingPrices] = useState(false)
+  const [sentPrices, setSentPrices] = useState({})
   const [tab, setTab] = useState('items')
   const [openKey, setOpenKey] = useState(null)
   const [remainingOnly, setRemainingOnly] = useState(false)
@@ -1734,6 +1739,44 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
   }
   const doneCount = lineItems.filter(isLineDone).length
 
+  // Packed prices that differ from what the online order says now. A weighed
+  // line counts once it's full, or once the order is marked ready short.
+  const priceChanges = []
+  const priceNotReady = []
+  const priceNotHandled = []
+  const canSendPrices = canFulfillOrders && canViewTotal && order.wc_status === 'on-hold' && order.status === 'on-hold'
+  if (canSendPrices) (order.line_items || []).forEach((ordered, index) => {
+    const key = itemKey(ordered, index)
+    if (['pending', 'selected', 'completed'].includes(subRecordForKey(key)?.status)) return priceNotHandled.push(ordered.name)
+    const qty = parseFloat(ordered.quantity) || 1
+    let amount = null
+    if (isWeightBasedOrderItem(order, ordered)) {
+      const trays = getPkgs(key)
+      if (!trays.length) return
+      const ready = isLineDone(lineItems[index], index) || fStatus === 'ready' || fStatus === 'done'
+      if (!ready || trays.some(t => !(Number(t.price) > 0))) return priceNotReady.push(ordered.name)
+      amount = trays.reduce((sum, t) => sum + Number(t.price), 0)
+    } else if (manualPrices[key] != null && checkedItems.has(key)) {
+      amount = manualPrices[key] * Math.max(1, Math.round(qty))
+    }
+    if (amount == null) return
+    const now = sentPrices[ordered.id] ?? ordered.weighed_total ?? Number(ordered.subtotal ?? (parseFloat(ordered.price) || 0) * qty)
+    if (Math.abs(amount - now) >= 0.005) priceChanges.push({ id: ordered.id, name: ordered.name, now: Number(now), amount: Math.round(amount * 100) / 100 })
+  })
+  const priceExtra = priceChanges.reduce((sum, c) => sum + c.amount - c.now, 0)
+  const priceGoesUp = priceExtra > 0.005
+
+  async function handleSendPrices() {
+    setPriceConfirm(false)
+    setSendingPrices(true)
+    const res = await sendOrderPrices(token, order.id, priceChanges.map(({ id, amount }) => ({ id, amount })))
+    setSendingPrices(false)
+    if (!res.ok) return toast?.error(res.error)
+    setSentPrices(prev => ({ ...prev, ...Object.fromEntries(priceChanges.map(c => [c.id, c.amount])) }))
+    toast?.success(`Order total is now ${money(res.total)}. The order is still On hold.`)
+    onPriceUpdated?.()
+  }
+
   function buildFulfillmentData() {
     return {
       fulfillment_note: fulfillNote.trim(),
@@ -1831,6 +1874,24 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
         }}
         onCancel={() => setPricePopup(null)}
       />}
+      {priceConfirm && (
+        <ConfirmModal
+          message={[
+            'Change the price in the online store?',
+            '',
+            ...priceChanges.map(c => `${c.name}: ${money(c.now)} → ${money(c.amount)}`),
+            '',
+            'Tax is recalculated by the store. The order stays On hold, so no payment is taken.',
+            priceGoesUp && order.payment_method !== 'cod' ? `\n⚠ The new price is ${money(priceExtra)} HIGHER (before tax). The extra will NOT be captured from the card.` : null,
+            priceNotReady.length ? `\nNot included yet (still packing): ${priceNotReady.join(', ')}` : null,
+            priceNotHandled.length ? `\nNot changed (out of stock or substituted, edit in WooCommerce): ${priceNotHandled.join(', ')}` : null,
+          ].filter(line => line !== null).join('\n')}
+          confirmLabel="Yes, change price"
+          danger={priceGoesUp}
+          onConfirm={handleSendPrices}
+          onCancel={() => setPriceConfirm(false)}
+        />
+      )}
       <div className="req-drawer-top">
         <div className="req-meta-line">
           <span className={`req-meta-status req-meta-${fStatus === 'done' ? 'fulfilled' : fStatus === 'in-progress' ? 'progress' : fStatus === 'ready' ? 'done' : 'new'}`}>{fulfillStatusText({ ...order, fulfillment_status: fStatus })}</span>
@@ -1949,7 +2010,12 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                         : !weightBased && !fulfilled && (scanCounts[key] || 0) > 0 ? `${scanCounts[key]}/${Math.max(1, Math.round(requested || 1))} scanned`
                         : scan?.verified && !fulfilled ? 'Scanned' : ''}
                       {/* "View item prices": price in the row itself, not only once the row is opened. */}
-                      {canViewItemPrice && (manualLineTotal != null ? (
+                      {canViewItemPrice && ((sentPrices[item.id] ?? item.weighed_total) != null ? (
+                        <span className="order-line-price is-manual" title="Price sent to the online store">
+                          <strong>{money(sentPrices[item.id] ?? item.weighed_total)}</strong>
+                          <small>in store</small>
+                        </span>
+                      ) : manualLineTotal != null ? (
                         <span className="order-line-price is-manual" title="Price put in manually">
                           <strong>{money(manualLineTotal)}</strong>
                           <small>manual</small>
@@ -2202,6 +2268,11 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
         )}
         {canFulfill && !partialWarning && (
           <input className="form-input req-footer-note" value={fulfillNote} onChange={e => setFulfillNote(e.target.value)} placeholder="Fulfillment note (optional)" />
+        )}
+        {priceChanges.length > 0 && (
+          <button type="button" className="btn btn-secondary" style={{ width: '100%', marginBottom: 8 }} onClick={() => setPriceConfirm(true)} disabled={sendingPrices}>
+            {sendingPrices ? 'Updating price…' : `Update order price (${priceChanges.length} item${priceChanges.length === 1 ? '' : 's'})`}
+          </button>
         )}
         <div className="req-footer-row">
           {(() => {

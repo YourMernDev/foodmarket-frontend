@@ -23,12 +23,21 @@ const AccountingTab = lazy(() => import('./AccountingTab.jsx'))
 const CustomerInboxTab = lazy(() => import('./CustomerInboxTab.jsx'))
 const SecurityTab = lazy(() => import('./SecurityTab.jsx'))
 const FinanceTab = lazy(() => import('./FinanceTab.jsx'))
+const PettyCashTab = lazy(() => import('./PettyCashTab.jsx'))
+const ReceiptsTab = lazy(() => import('./ReceiptsTab.jsx'))
+const CustomersTab = lazy(() => import('./CustomersTab.jsx'))
+const RefundsTab = lazy(() => import('./RefundsTab.jsx'))
+const NewsletterTab = lazy(() => import('./NewsletterTab.jsx'))
+const ResourcesTab = lazy(() => import('./ResourcesTab.jsx'))
+const InventoryCount = lazy(() => import('./InventoryCount.jsx'))
 const AvailabilityTab = lazy(() => import('./AvailabilityTab.jsx'))
+const MessagesTab = lazy(() => import('./MessagesTab.jsx'))
 import { API_BASE, fetchConfig, fetchOrders, fetchAllWooOrders, getCachedWooOrders, fetchRequisitions, fetchAttendanceAlerts, triggerOrdersSync } from '../api.js'
-import { getPermissions, getFrontEndRole, legacyAdmin } from '../permissions.js'
+import { getPermissions, getFrontEndRole, legacyAdmin, seedMeasurementPermissions } from '../permissions.js'
 import { isMeatSku } from '../barcode.js'
 import { normalizeCatalog } from '../catalog.js'
 import { useToast } from './Toast.jsx'
+import MessageNotifier from './MessageNotifier.jsx'
 import { GlobalSaveContext } from '../globalSave.js'
 
 // Tabs where the global Save All Changes button appears in the topbar
@@ -95,10 +104,23 @@ function mergePermissionGroups(defaultGroups, savedGroups) {
 // Availability (new section) defaults, applied once per access level until it is
 // saved with the toggles — mirrors availabilityPerm() in availability.php.
 function seedAvailabilityPermissions(roles) {
-  return (roles || []).map(role => {
-    if ((role._availabilitySeeded && role._availability2Seeded && role._availability3Seeded) || role.permissions?.includes('*')) return role
+  return (roles || []).map(seedMeasurementPermissions).map(role => {
+    if ((role._availabilitySeeded && role._availability2Seeded && role._availability3Seeded && role._tcTotalsSeeded && role._pettyCashSeeded && role._pettyCashMovesSeeded && role._resourcesSeeded && role._posEntrySeeded) || role.permissions?.includes('*')) return role
     const permissions = new Set(role.permissions || [])
+    // Time Clock Hours Summary total boxes (same rule as App.jsx normalizeRolePermissions).
+    if (!role._tcTotalsSeeded && [...permissions].some(p => p.startsWith('timeClock.'))) permissions.add('timeClock.viewTotals')
+    // Petty Cash (same rule as App.jsx normalizeRolePermissions): managers, once.
+    if (!role._pettyCashSeeded && ['admin_manager', 'store_manager'].includes(role.id)) ['pettyCash.viewSection', 'pettyCash.viewTotals', 'pettyCash.viewHistory', 'pettyCash.setAmount'].forEach(p => permissions.add(p))
+    if (!role._pettyCashMovesSeeded && permissions.has('pettyCash.viewTotals')) permissions.add('pettyCash.moves')
     const lead = ['admin_manager', 'store_manager', 'department_lead'].includes(role.id)
+    // POS Entry (same rule as App.jsx normalizeRolePermissions / pos-entry.php posEntryCanDo).
+    if (!role._posEntrySeeded && (permissions.has('inventory.invoices.create') || permissions.has('inventory.invoices.edit'))) permissions.add('inventory.posEntry')
+    // Resources (same rule as App.jsx normalizeRolePermissions / resources.php resourcesPerm).
+    if (!role._resourcesSeeded) {
+      permissions.add('resources.viewSection')
+      if (lead || role.id === 'office_admin') permissions.add('resources.viewManager')
+      if (['admin_manager', 'store_manager'].includes(role.id)) permissions.add('resources.manage')
+    }
     if (!role._availabilitySeeded) {
       permissions.add('availability.viewSection')
       if (lead) permissions.add('availability.viewTeam')
@@ -155,9 +177,11 @@ const TABS = [
   { id: 'catering', label: 'Catering Orders', icon: 'M3 6h18M5 6v14h14V6M8 10h8M8 14h5', adminOnly: false, kitchenOnly: false, permKey: 'catering' },
   { id: 'po', label: 'Purchase Order', icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8', adminOnly: false, kitchenOnly: true },
   { id: 'balance', label: 'Balance Sheet', icon: 'M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', adminOnly: false, kitchenOnly: false, permKey: 'balanceSheet' },
-  { id: 'availability', label: 'Schedule', icon: 'M3 4h18v18H3zM16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13', adminOnly: false, kitchenOnly: false, permKey: 'availability' },
+  { id: 'availability', label: 'Availability', icon: 'M3 4h18v18H3zM16 2v4M8 2v4M3 10h18M8 15l2.5 2.5L16 13', adminOnly: false, kitchenOnly: false, permKey: 'availability' },
+  { id: 'messages', label: 'Messages', icon: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', adminOnly: false, kitchenOnly: false, permKey: 'availability' },
   { id: 'timeclock', label: 'Time Clock', icon: 'M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', adminOnly: false, kitchenOnly: false, permKey: 'timeClock' },
   { id: 'inventory', label: 'Inventory', icon: 'M21 16V8a2 2 0 0 0-1-1.73L13 2.27a2 2 0 0 0-2 0L4 6.27A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.3 7 12 12l8.7-5M12 22V12', adminOnly: false, kitchenOnly: false, permKey: 'inventory' },
+  { id: 'count', label: 'Inventory Count', icon: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M8 12h.01M11 12h5M8 16h.01M11 16h5', adminOnly: false, kitchenOnly: false, permKey: 'inventory' },
   { id: 'floor', label: 'Floor Operations', icon: 'M1 22h22M3 22V10l9-6 9 6v12M8 22V14h8v8', adminOnly: false, kitchenOnly: false, permKey: 'floor' },
   { id: 'signs', label: 'Signs', icon: 'M4 4h16v12H4zM8 20h8M12 16v4M7 8h6M7 11h10', adminOnly: false, kitchenOnly: false, permKey: 'signs' },
   { id: 'shelflabels', label: 'Shelf Labels', icon: 'M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8zM7 7h.01', adminOnly: false, kitchenOnly: false, permKey: 'shelfLabels' },
@@ -165,12 +189,34 @@ const TABS = [
   { id: 'dailyreturn', label: 'Daily Return', icon: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11', adminOnly: false, kitchenOnly: false, permKey: 'wastage' },
   { id: 'creditmemo', label: 'Credit Memo', icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M9 13h6M9 17h4', adminOnly: false, kitchenOnly: false },
   { id: 'finance', label: 'Finance', icon: 'M3 3v18h18M7 15l4-4 3 3 6-6M17 8h3v3', adminOnly: false, kitchenOnly: false, permKey: 'finance' },
+  { id: 'pettycash', label: 'Petty Cash', icon: 'M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6', adminOnly: false, kitchenOnly: false, permKey: 'pettyCash' },
+  { id: 'receipts', label: 'Receipts', icon: 'M5 2v20l2-1.5L9 22l2-1.5L13 22l2-1.5L17 22l2-1.5V2l-2 1.5L15 2l-2 1.5L11 2 9 3.5 7 2zM8 8h8M8 12h8M8 16h5', adminOnly: false, kitchenOnly: false, permKey: 'receipts' },
+  { id: 'customers', label: 'Customers', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8v6M22 11h-6', adminOnly: false, kitchenOnly: false, permKey: 'customers' },
+  { id: 'newsletter', label: 'Newsletter', icon: 'M3 5h18v14H3zM3 6l9 7 9-7', adminOnly: false, kitchenOnly: false, permKey: 'newsletter' },
+  { id: 'refunds', label: 'Refunds', icon: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2', adminOnly: false, kitchenOnly: false, permKey: 'refunds' },
   { id: 'accounting', label: 'Accounting', icon: 'M9 2h6l1 4h4v2h-2l-1 12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 8H4V6h4l1-4zM9 11v6M12 11v6M15 11v6', adminOnly: false, kitchenOnly: false },
   { id: 'jobs', label: 'Tasks', icon: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', adminOnly: false, kitchenOnly: false },
   { id: 'security', label: 'Security', icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', adminOnly: false, kitchenOnly: false, permKey: 'security' },
-  { id: 'help', label: 'Help', icon: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01', adminOnly: false, kitchenOnly: false },
+  { id: 'resources', label: 'Resources', icon: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2zM10 7.5v5l4-2.5z', adminOnly: false, kitchenOnly: false, permKey: 'resources' },
+  { id: 'help', label: 'Help', icon:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01', adminOnly: false, kitchenOnly: false },
   { id: 'settings', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z', adminOnly: true, kitchenOnly: false },
 ]
+
+// Sidebar menu: sections fold into dropdown groups so the list stays short.
+// A group shows only the entries this person can open; a group with just one
+// entry shows as a plain item. Entries not listed in any group stay top-level
+// in TABS order (My Dashboard first, Help last).
+const NAV_GROUPS = [
+  { id: 'g-orders', label: 'Orders', icon: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0', items: ['orders', 'customers', 'newsletter', 'customerinbox', 'catering'] },
+  { id: 'g-requests', label: 'Requests', icon: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4', items: ['reqs', 'new', 'po'] },
+  { id: 'g-team', label: 'Team', icon: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75', items: ['availability', 'messages', 'timeclock', 'jobs'] },
+  { id: 'g-store', label: 'Store', icon: 'M3 9l1-5h16l1 5M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM9 21v-6h6v6', items: ['inventory', 'count', 'floor', 'signs', 'shelflabels', 'dailyreturn'] },
+  { id: 'g-kitchen', label: 'Kitchen', icon: 'M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6zM6 17h12', items: ['wastage'] },
+  { id: 'g-money', label: 'Money', icon: 'M2 6h20v12H2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 12h.01M18 12h.01', items: ['balance', 'pettycash', 'receipts', 'refunds', 'creditmemo', 'finance', 'accounting'] },
+  { id: 'g-admin', label: 'Admin', icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4', items: ['security', 'settings'] },
+]
+const NAV_GROUP_OF = Object.fromEntries(NAV_GROUPS.flatMap(g => g.items.map(id => [id, g.id])))
+const NAV_OPEN_KEY = 'orv_nav_open_groups'
 
 const ONLINE_ORDER_VIEW_PERMISSIONS = [
   'onlineOrders.viewOwn',
@@ -196,9 +242,9 @@ function toDeptIds(req) {
 const TAB_ROUTES = {
   mydash: '/', home: '/', orders: '/orders', reqs: '/requisitions', new: '/new-request',
   po: '/purchase-orders', catering: '/catering', balance: '/balance-sheet',
-  timeclock: '/time-clock', inventory: '/inventory', floor: '/floor', signs: '/signs', shelflabels: '/shelf-labels', wastage: '/wastage', dailyreturn: '/daily-return',
-  creditmemo: '/credit-memo', jobs: '/tasks', help: '/help', settings: '/settings',
-  accounting: '/accounting', finance: '/finance', availability: '/schedule', customerinbox: '/customer-inbox', security: '/security',
+  timeclock: '/time-clock', inventory: '/inventory', count: '/count', floor: '/floor', signs: '/signs', shelflabels: '/shelf-labels', wastage: '/wastage', dailyreturn: '/daily-return',
+  creditmemo: '/credit-memo', jobs: '/tasks', help: '/help', resources: '/resources', settings: '/settings',
+  accounting: '/accounting', finance: '/finance', pettycash: '/petty-cash', receipts: '/receipts', customers: '/customers', newsletter: '/newsletter', refunds: '/refunds', availability: '/schedule', messages: '/messages', customerinbox: '/customer-inbox', security: '/security',
 }
 const ROUTE_TO_TAB = Object.fromEntries(Object.entries(TAB_ROUTES).map(([k, v]) => [v, k]))
 // Case and lead detail sub-routes stay inside Customer Inbox.
@@ -315,10 +361,24 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const canViewCustomerInbox = access.has('customerInbox.viewSection')
   const canViewSecurity = access.has('security.viewSection')
   const canViewFinance = access.has('finance.viewSection')
+  const canViewPettyCash = access.has('pettyCash.viewSection')
+  const canViewReceipts = access.has('receipts.viewSection')
+  const canViewCustomers = access.has('customers.viewSection')
+  const canViewNewsletter = access.has('newsletter.viewSection')
+  const canViewRefunds = access.has('refunds.create') || access.has('refunds.viewAll')
+  const canViewResources = access.has('resources.viewSection')
+  // Inventory Count: its own menu entry so counters don't need the Inventory section
+  // (same rule as invCountCanDo() in inventory-count.php, old-style manager departments included).
+  const canViewCount = access.has('inventory.count.do') || access.has('inventory.count.manage') || dept.id === 'manager'
   const canViewCatering = access.has('catering.viewSection')
   const canViewCreditMemo = access.has('creditMemo.viewSection')
   const canViewTimeClock = access.has('timeClock.viewSection')
   const canViewAvailability = access.has('availability.viewSection')
+  // Messages section: anyone who can message their team or reply to managers
+  // (same permissions the Schedule messages always used).
+  const canViewMessages = access.has('availability.messageTeam') || access.has('availability.messageManager')
+  // Unread messages (direct + groups) for the menu badge — kept by <MessageNotifier>.
+  const [msgUnread, setMsgUnread] = useState(0)
   const canViewJobs = access.has('jobs.viewSection')
   // Accounting is a merged parent nav item over two otherwise-separate
   // subsections; it's visible if the user can see either one. No new
@@ -742,9 +802,17 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     dailyreturn: 'Daily Return',
     creditmemo: 'Credit Memo',
     finance: 'Finance',
+    pettycash: 'Petty Cash',
+    receipts: 'Receipts',
+    customers: 'Customers',
+    newsletter: 'Newsletter',
+    refunds: 'Refunds',
+    availability: 'Availability',
+    count: 'Inventory Count',
     jobs: 'Tasks',
     security: 'Security',
     help: 'Help',
+    resources: 'Resources',
     settings: 'Settings'
   }
 
@@ -760,16 +828,23 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     timeclock: { bg: 'rgba(139,92,246,0.13)',  color: '#8b5cf6' },
     inventory: { bg: 'rgba(239,68,68,0.13)',   color: '#ef4444' },
     floor:     { bg: 'rgba(6,182,212,0.13)',   color: '#06b6d4' },
+    count:     { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     signs:     { bg: 'rgba(234,88,12,0.13)',   color: '#ea580c' },
     shelflabels:{ bg: 'rgba(55,123,72,0.13)',  color: '#377b48' },
     wastage:   { bg: 'rgba(249,115,22,0.13)',  color: '#f97316' },
     dailyreturn:{ bg: 'rgba(236,72,153,0.13)', color: '#ec4899' },
     creditmemo:{ bg: 'rgba(59,130,246,0.13)',  color: '#3b82f6' },
     finance:   { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
+    pettycash: { bg: 'rgba(55,123,72,0.13)',  color: '#377b48' },
+    receipts:  { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
+    customers: { bg: 'rgba(55,123,72,0.13)',  color: '#377b48' },
+    newsletter: { bg: 'rgba(55,123,72,0.13)', color: '#377b48' },
+    refunds:   { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     jobs:      { bg: 'rgba(22,163,74,0.13)',   color: '#16a34a' },
     availability: { bg: 'rgba(55,123,72,0.13)', color: '#377b48' },
     security:  { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     help:      { bg: 'rgba(14,165,233,0.13)',  color: '#0ea5e9' },
+    resources: { bg: 'rgba(124,58,237,0.13)',  color: '#7c3aed' },
     settings:  { bg: 'var(--surface2)',         color: 'var(--text3)' },
   }
 
@@ -789,6 +864,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     if (t.id === 'balance' && !canViewBalance) return false
     if (t.id === 'timeclock' && !canViewTimeClock) return false
     if (t.id === 'availability' && !canViewAvailability) return false
+    if (t.id === 'messages' && !canViewMessages) return false
     if (t.id === 'inventory' && !canViewInventory) return false
     if (t.id === 'floor' && !canViewFloor) return false
     if (t.id === 'signs' && !canViewSigns) return false
@@ -796,6 +872,13 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     if (t.id === 'customerinbox' && !canViewCustomerInbox) return false
     if (t.id === 'security' && !canViewSecurity) return false
     if (t.id === 'finance' && !canViewFinance) return false
+    if (t.id === 'pettycash' && !canViewPettyCash) return false
+    if (t.id === 'receipts' && !canViewReceipts) return false
+    if (t.id === 'customers' && !canViewCustomers) return false
+    if (t.id === 'newsletter' && !canViewNewsletter) return false
+    if (t.id === 'refunds' && !canViewRefunds) return false
+    if (t.id === 'resources' && !canViewResources) return false
+    if (t.id === 'count' && !canViewCount) return false
     if ((t.id === 'wastage' || t.id === 'dailyreturn') && !canViewWastage) return false
     if (t.id === 'creditmemo' && !canViewCreditMemo) return false
     if (t.id === 'jobs' && !canViewJobs) return false
@@ -818,7 +901,58 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     id === 'orders' && activeOrders > 0 ? <span className="nav-badge">{activeOrders}</span>
       : id === 'reqs' && pendingReqs > 0 ? <span className="nav-badge">{pendingReqs}</span>
       : id === 'jobs' && dueSoonTasks > 0 ? <span className="nav-badge nav-badge-urgent">{dueSoonTasks}</span>
+      : id === 'messages' && msgUnread > 0 ? <span className="nav-badge nav-badge-urgent">{msgUnread}</span>
       : null
+  )
+
+  // ── Sidebar dropdown groups (NAV_GROUPS) ──
+  const [openNavGroups, setOpenNavGroups] = useState(() => {
+    try { const v = JSON.parse(localStorage.getItem(NAV_OPEN_KEY) || 'null'); return Array.isArray(v) ? v.slice(-1) : [] } catch { return [] }
+  })
+  function saveOpenNavGroups(next) {
+    setOpenNavGroups(next)
+    try { localStorage.setItem(NAV_OPEN_KEY, JSON.stringify(next)) } catch {}
+  }
+  // One group open at a time (accordion): opening a group closes the others.
+  function toggleNavGroup(id) {
+    saveOpenNavGroups(openNavGroups.includes(id) ? [] : [id])
+  }
+  // The group holding the open page unfolds (and the others fold).
+  useEffect(() => {
+    const g = NAV_GROUP_OF[tab]
+    if (g && !(openNavGroups.length === 1 && openNavGroups[0] === g)) saveOpenNavGroups([g])
+  }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
+  const navCounts = { orders: activeOrders || 0, reqs: pendingReqs || 0, jobs: dueSoonTasks || 0, messages: canViewMessages ? msgUnread : 0 }
+  const visibleNavTabs = TABS.filter(isTabVisible)
+  const navLayout = (() => {
+    // Top-level entries first (My Dashboard…), then the groups in NAV_GROUPS
+    // order, then Help at the very bottom.
+    const out = visibleNavTabs.filter(t => !NAV_GROUP_OF[t.id] && t.id !== 'help' && t.id !== 'resources').map(t => ({ tab: t }))
+    for (const group of NAV_GROUPS) {
+      const tabs = group.items.map(id => visibleNavTabs.find(v => v.id === id)).filter(Boolean)
+      if (tabs.length === 1) out.push({ tab: tabs[0] })
+      else if (tabs.length > 1) out.push({ group, tabs })
+    }
+    // Resources (how-to videos and guides) sits just above Help.
+    const resources = visibleNavTabs.find(t => t.id === 'resources')
+    if (resources) out.push({ tab: resources })
+    const help = visibleNavTabs.find(t => t.id === 'help')
+    if (help) out.push({ tab: help })
+    return out
+  })()
+  const navItem = (t, inGroup = false) => (
+    <div
+      key={t.id}
+      className={`nav-item ${tab === t.id ? 'active' : ''}${inGroup ? ' nav-sub' : ''}`}
+      onClick={() => openTab(t.id)}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTab(t.id) } }}
+      role="button"
+      tabIndex={0}
+    >
+      <Icon d={t.icon} />
+      <span>{t.label}</span>
+      {navBadge(t.id)}
+    </div>
   )
 
   return (
@@ -831,7 +965,11 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
 
       <button className={`mobile-menu-btn${mobileMenuOpen ? ' menu-open' : ''}`} onClick={() => { setMobileMenuOpen(o => !o); setSidebarOpen(true); }} aria-label="Menu">
         <span /><span /><span />
+        {canViewMessages && msgUnread > 0 && !mobileMenuOpen && <span className="msgn-dot" aria-label={`${msgUnread} unread messages`}>{msgUnread > 9 ? '9+' : msgUnread}</span>}
       </button>
+      <MessageNotifier token={session?.token} userKey={session?.employee?.id} enabled={canViewMessages}
+        onMessagesPage={tab === 'messages'} onCount={setMsgUnread}
+        onOpen={open => navigate(open ? `/messages?to=${encodeURIComponent(open)}` : '/messages')} />
       <div className="mobile-user-info">
         <span className="mobile-user-name">{session.employee?.displayName || session.employee?.firstName || 'Staff'}</span>
         <span className="mobile-user-sub">{dept?.name || dept?.id || ''}{session.employee?.id ? ` • ${session.employee.id}` : ''}</span>
@@ -857,29 +995,22 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
         </div>
 
         <nav className="sb-nav">
-          {TABS.filter(isTabVisible).map(t => {
+          {navLayout.map(entry => {
+            if (entry.tab) return navItem(entry.tab)
+            const g = entry.group
+            const open = openNavGroups.includes(g.id)
+            const hasActive = entry.tabs.some(t => t.id === tab)
+            const badge = entry.tabs.reduce((n, t) => n + (navCounts[t.id] || 0), 0)
+            const urgent = entry.tabs.some(t => (t.id === 'jobs' && dueSoonTasks > 0) || (t.id === 'messages' && msgUnread > 0))
             return (
-              <div
-                key={t.id}
-                className={`nav-item ${tab === t.id ? 'active' : ''}`}
-                onClick={() => openTab(t.id)}
-                role="button"
-                tabIndex={0}
-              >
-                <Icon d={t.icon} />
-                <span>{t.label}</span>
-
-                {t.id === 'orders' && activeOrders > 0 && (
-                  <span className="nav-badge">{activeOrders}</span>
-                )}
-
-                {t.id === 'reqs' && pendingReqs > 0 && (
-                  <span className="nav-badge">{pendingReqs}</span>
-                )}
-
-                {t.id === 'jobs' && dueSoonTasks > 0 && (
-                  <span className="nav-badge nav-badge-urgent">{dueSoonTasks}</span>
-                )}
+              <div key={g.id} className={`nav-group${open ? ' open' : ''}${hasActive ? ' has-active' : ''}`}>
+                <button type="button" className="nav-item nav-group-head" aria-expanded={open} onClick={() => toggleNavGroup(g.id)}>
+                  <Icon d={g.icon} />
+                  <span>{g.label}</span>
+                  {!open && badge > 0 && <span className={`nav-badge${urgent ? ' nav-badge-urgent' : ''}`}>{badge}</span>}
+                  <svg className="nav-group-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+                </button>
+                {open && <div className="nav-group-items">{entry.tabs.map(t => navItem(t, true))}</div>}
               </div>
             )
           })}
@@ -1029,12 +1160,20 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
                 if (t.id === 'balance' && !canViewBalance) return null
                 if (t.id === 'timeclock' && !canViewTimeClock) return null
                 if (t.id === 'availability' && !canViewAvailability) return null
+                if (t.id === 'messages' && !canViewMessages) return null
                 if (t.id === 'inventory' && !canViewInventory) return null
                 if (t.id === 'signs' && !canViewSigns) return null
                 if (t.id === 'shelflabels' && !canViewShelfLabels) return null
                 if (t.id === 'customerinbox' && !canViewCustomerInbox) return null
                 if (t.id === 'security' && !canViewSecurity) return null
                 if (t.id === 'finance' && !canViewFinance) return null
+                if (t.id === 'pettycash' && !canViewPettyCash) return null
+                if (t.id === 'receipts' && !canViewReceipts) return null
+                if (t.id === 'customers' && !canViewCustomers) return null
+                if (t.id === 'newsletter' && !canViewNewsletter) return null
+                if (t.id === 'refunds' && !canViewRefunds) return null
+                if (t.id === 'resources' && !canViewResources) return null
+                if (t.id === 'count' && !canViewCount) return null
                 if ((t.id === 'wastage' || t.id === 'dailyreturn') && !canViewWastage) return null
                 if (t.id === 'creditmemo' && !canViewCreditMemo) return null
                 if (t.id === 'jobs' && !canViewJobs) return null
@@ -1207,10 +1346,58 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
               : <div className="cm-empty">You don't have access to Schedule. Ask an admin to enable it for your access level.</div>
           )}
 
+          {tab === 'messages' && (
+            canViewMessages
+              ? <MessagesTab key={refreshKey} session={session} config={config} toast={toast} />
+              : <div className="cm-empty">You don't have access to Messages. Ask an admin to turn on messages for your access level.</div>
+          )}
+
           {tab === 'finance' && (
             canViewFinance
               ? <FinanceTab key={refreshKey} session={session} access={access} toast={toast} />
               : <div className="cm-empty">You don't have access to Finance. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'refunds' && (
+            canViewRefunds
+              ? <RefundsTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Refunds. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'newsletter' && (
+            canViewNewsletter
+              ? <NewsletterTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Newsletter. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'customers' && (
+            canViewCustomers
+              ? <CustomersTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Customers. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'receipts' && (
+            canViewReceipts
+              ? <ReceiptsTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Receipts. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'pettycash' && (
+            canViewPettyCash
+              ? <PettyCashTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Petty Cash. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'count' && (
+            canViewCount
+              ? <InventoryCount key={refreshKey} session={session} counterMode />
+              : <div className="cm-empty">You don't have access to Inventory Count. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'resources' && (
+            canViewResources
+              ? <ResourcesTab key={refreshKey} session={session} toast={toast} />
+              : <div className="cm-empty">You don't have access to Resources. Ask an admin to enable it for your access level.</div>
           )}
 
           {tab === 'customerinbox' && (

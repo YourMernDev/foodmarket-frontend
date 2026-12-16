@@ -2,6 +2,7 @@ import DateRangePicker from './DateRangePicker.jsx'
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import DataTable, { useTableColumns } from './DataTable.jsx'
+import ExpirationNeedsDate from './ExpirationNeedsDate.jsx'
 import {
   fetchInventoryVendors, fetchExpirationRecords,
   createExpirationRecord, updateExpirationRecord, fetchExpirationHistory, setExpirationRecordClosed,
@@ -28,10 +29,11 @@ const STATUS_OPTIONS = [
   ['near', 'Near Expiry'],
   ['none', 'No Expiry'],
   ['good', 'Good'],
+  ['used', 'Used up'],
 ]
 const STATUS_LABELS = { ...Object.fromEntries(STATUS_OPTIONS), closed: 'Closed' }
 // Colour is reserved for the two states that need attention; Good / No Expiry stay neutral.
-const STATUS_COLORS = { expired: '#dc2626', near: '#d97706', good: '#16a34a', none: '#94a3b8', closed: '#94a3b8' }
+const STATUS_COLORS = { expired: '#dc2626', near: '#d97706', good: '#16a34a', none: '#94a3b8', closed: '#94a3b8', used: '#94a3b8' }
 const HISTORY_LABELS = { added: 'Added', updated: 'Updated', closed: 'Closed', reopened: 'Reopened' }
 const BLANK_FORM = { expiration_date: '', lot_number: '', quantity: '', notes: '' }
 const DANGER_ALERT = { background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }
@@ -63,15 +65,20 @@ function rowKey(r) {
   return `${r.product_id}-${r.vendor_pos_id ?? 'none'}-${r.expiration_id ?? 'pair'}`
 }
 
+function localYmd(d = new Date()) {
+  // Local date: toISOString() is UTC, which is already tomorrow after 7 PM Eastern.
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 function statusOf(date, today, nearDays) {
   if (!date) return 'none'
   if (date < today) return 'expired'
   const limit = new Date(`${today}T00:00:00`)
   limit.setDate(limit.getDate() + nearDays)
-  return date <= limit.toISOString().slice(0, 10) ? 'near' : 'good'
+  return date <= localYmd(limit) ? 'near' : 'good'
 }
 
-function StatusBadge({ status }) {
+export function StatusBadge({ status }) {
   const color = STATUS_COLORS[status] || STATUS_COLORS.none
   const attention = status === 'expired' || status === 'near'
   return (
@@ -79,7 +86,7 @@ function StatusBadge({ status }) {
       display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px', borderRadius: 999,
       fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap',
       border: '1px solid var(--orv-grid, rgba(148,163,184,.35))',
-      color: attention ? color : 'inherit', opacity: status === 'none' ? 0.7 : 1,
+      color: attention ? color : 'inherit', opacity: status === 'none' || status === 'used' ? 0.7 : 1,
     }}>
       <span style={{ width: 7, height: 7, borderRadius: '50%', background: color, flexShrink: 0 }} />
       {STATUS_LABELS[status] || status}
@@ -133,13 +140,25 @@ function ProductSummary({ row }) {
 }
 
 // The POS is the truth for how much stock exists: a new batch starts from whatever
-// POS on-hand the open batches don't already cover. Nothing positive to offer
-// (e.g. meat/produce, whose QOH isn't counted) leaves it blank to type.
+// POS on-hand the open batches don't already cover (undated_qty from the server,
+// which uses what each batch has LEFT). Nothing positive to offer (e.g. meat/produce,
+// whose QOH isn't counted) leaves it blank to type.
 function suggestedQuantity(row) {
   const onHand = Number(row.pos_qoh)
   if (row.pos_qoh == null || !(onHand > 0)) return ''
-  const left = onHand - Number(row.open_batch_qty || 0)
+  const left = row.undated_qty != null ? Number(row.undated_qty) : onHand - Number(row.open_batch_qty || 0)
   return left > 0 ? fmtQty(+left.toFixed(3)) : ''
+}
+
+// "16 of 22 left" — what POS QOH says is still on the shelf from this batch
+// (oldest date sells first). A batch from an invoice line data entry hasn't
+// ticked done yet isn't in POS QOH, so it isn't counted down yet.
+export function batchLeftText(l) {
+  if (l.quantity == null || l.left_now == null) return ''
+  if (Number(l.waiting_pos)) return `${fmtQty(l.quantity)} units · not in POS yet`
+  const left = Number(l.left_now)
+  if (left <= 0) return `0 of ${fmtQty(l.quantity)} left · POS says sold`
+  return left < Number(l.quantity) ? `${fmtQty(left)} of ${fmtQty(l.quantity)} left` : `${fmtQty(l.quantity)} left`
 }
 
 // Set / New Batch (row.isNewBatch, or no batch yet) or Update (correct this batch —
@@ -244,7 +263,7 @@ function ExpirationDrawer({ row, token, onClose, onSaved }) {
             <input type="number" min="0" step="any" inputMode="decimal" value={form.quantity} onChange={e => set({ quantity: e.target.value })} />
             {suggested !== '' && (
               <small style={{ opacity: 0.7 }}>
-                From the POS: {fmtQty(row.pos_qoh)} on hand{Number(row.open_batch_qty) > 0 && `, ${fmtQty(row.open_batch_qty)} already in other batches`}
+                From the POS: {fmtQty(row.pos_qoh)} on hand, {suggested} with no date yet
               </small>
             )}
           </div>
@@ -326,29 +345,28 @@ function HistoryDrawer({ row, token, today, nearDays, canEdit, onChanged, onClos
           {data.lots.length === 0 ? (
             <div className="inv-empty">No expiration recorded for this product + vendor.</div>
           ) : (
-            <div className="orv-table-wrap" style={{ marginBottom: 16 }}>
-              <table className="orv-table">
-                <thead><tr><th>Expires</th><th>Lot / Batch</th><th className="is-num">Qty</th><th>Entered</th><th>Status</th></tr></thead>
-                <tbody>
-                  {data.lots.map(l => (
-                    <tr key={l.id}>
-                      <td className="is-nowrap">{fmtDate(l.expiration_date)}</td>
-                      <td>{l.lot_number || '—'}{l.notes && <small>{l.notes}</small>}</td>
-                      <td className="is-num">{l.quantity != null ? fmtQty(l.quantity) : '—'}</td>
-                      <td className="is-nowrap">{fmtStamp(l.created_at)}<small>{[l.created_by, l.invoice_number && `Invoice ${l.invoice_number}`].filter(Boolean).join(' · ')}</small></td>
-                      <td>
-                        <StatusBadge status={l.closed_at ? 'closed' : statusOf(l.expiration_date, today, nearDays)} />
-                        {l.closed_at && <small>{[fmtStamp(l.closed_at), l.closed_by, l.close_reason].filter(Boolean).join(' · ')}</small>}
-                        {l.closed_at && canEdit && (
-                          <div style={{ marginTop: 4 }}>
-                            <button type="button" className="inv-btn" disabled={reopening === l.id} onClick={() => reopen(l.id)}>{reopening === l.id ? 'Reopening…' : 'Reopen'}</button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            // Vertical "form" cards (Markt POS style) instead of a wide table that scrolls sideways in the drawer.
+            <div className="vcard-list">
+              {data.lots.map(l => (
+                <div key={l.id} className={`vcard${l.closed_at ? ' is-closed' : ''}`}>
+                  <div className="vcard-head">
+                    <strong>{l.lot_number ? `Lot ${l.lot_number}` : `Batch #${l.id}`}</strong>
+                    <StatusBadge status={l.closed_at ? 'closed' : l.left_now != null && !Number(l.waiting_pos) && Number(l.left_now) <= 0 ? 'used' : statusOf(l.expiration_date, today, nearDays)} />
+                  </div>
+                  <div className="vfield-grid">
+                    <div className="vfield vfield-wide"><label>Expires</label><div>{fmtDate(l.expiration_date)}</div></div>
+                    <div className="vfield vfield-wide"><label>Lot / Batch</label><div className={l.lot_number ? '' : 'is-empty'}>{l.lot_number || '—'}</div></div>
+                    <div className="vfield"><label>Qty</label><div>{l.quantity != null ? fmtQty(l.quantity) : '—'}</div></div>
+                    <div className="vfield"><label>Left</label><div className={l.closed_at || l.left_now == null || Number(l.waiting_pos) ? 'is-empty' : ''}>{l.closed_at || l.left_now == null ? '—' : Number(l.waiting_pos) ? 'Not in POS yet' : fmtQty(l.left_now)}</div></div>
+                    <div className="vfield vfield-wide"><label>Entered</label><div>{fmtStamp(l.created_at)}{(l.created_by || l.invoice_number) && <small>{[l.created_by, l.invoice_number && `Invoice ${l.invoice_number}`].filter(Boolean).join(' · ')}</small>}</div></div>
+                    {l.notes && <div className="vfield vfield-wide"><label>Notes</label><div>{l.notes}</div></div>}
+                    {l.closed_at && <div className="vfield vfield-wide"><label>Closed</label><div>{fmtStamp(l.closed_at)}<small>{[l.closed_by, l.close_reason].filter(Boolean).join(' · ')}</small></div></div>}
+                  </div>
+                  {l.closed_at && canEdit && (
+                    <button type="button" className="inv-btn vcard-action" disabled={reopening === l.id} onClick={() => reopen(l.id)}>{reopening === l.id ? 'Reopening…' : 'Reopen'}</button>
+                  )}
+                </div>
+              ))}
             </div>
           )}
 
@@ -397,11 +415,14 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
   const [sort, setSort] = useState('status')
   const [dir, setDir] = useState('asc')
   const [nearDays, setNearDays] = useState(null)
-  const [today, setToday] = useState(new Date().toISOString().slice(0, 10))
+  const [today, setToday] = useState(() => localYmd())
   const [serverCanEdit, setServerCanEdit] = useState(null)
   const [editing, setEditing] = useState(null)
   const [historyRow, setHistoryRow] = useState(null)
   const [notice, setNotice] = useState('')
+  // 'batches' = the batch list; 'undated' = received invoice lines that still need a date
+  const [view, setView] = useState('batches')
+  const [undatedCount, setUndatedCount] = useState(null)
 
   // The API is the authority on who may add/update; the prop only covers the first paint.
   const canEdit = serverCanEdit ?? canEditProp
@@ -477,47 +498,71 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
     load()
   }
 
-  const columns = useTableColumns('inventory-expiration', [
-    { id: 'item', label: 'Item', render: r => <strong>{r.description || '—'}</strong> },
-    { id: 'upc', label: 'UPC', nowrap: true },
-    { id: 'item_code', label: 'Item Code', nowrap: true, render: r => r.item_code || '—' },
-    { id: 'unit', label: 'Unit', nowrap: true, render: r => r.unit_of_measure || '—' },
-    { id: 'unit_cost', label: 'Unit Cost', align: 'right', render: r => money(r.unit_cost) },
-    { id: 'case_cost', label: 'Case Cost', align: 'right', render: r => money(r.case_cost) },
+  // 2026-12-05 layout fix: 13 columns → 9. UPC / item code / unit sit under the item name,
+  // unit + case cost share one column, and Last Updated starts hidden (⋮ menu shows it).
+  // New storage key so earlier hidden-column choices for the old ids don't carry over.
+  const columns = useTableColumns('inventory-expiration-v2', [
     {
-      id: 'vendor', label: 'Vendor',
+      id: 'item', label: 'Item',
+      render: r => (
+        <>
+          <strong>{r.description || '—'}</strong>
+          <small className="exp-item-meta">
+            {[r.upc, r.item_code && `Code ${r.item_code}`, r.unit_of_measure].filter(Boolean).join(' · ') || '—'}
+          </small>
+        </>
+      ),
+    },
+    {
+      id: 'vendor', label: 'Vendor', width: 150,
       render: r => r.vendor_name
         ? r.vendor_name
         : r.vendor_pos_id != null ? `Vendor #${r.vendor_pos_id}` : <span style={{ opacity: 0.6 }}>No Vendor</span>,
     },
     {
-      id: 'expiration_date', label: 'Expiration Date', nowrap: true,
+      id: 'expiration_date', label: 'Expires', nowrap: true, width: 130,
       render: r => {
         if (!r.expiration_date) return '—'
         const extra = [lotSummary(r), Number(r.lot_count) > 1 && `${r.lot_count} batches for this vendor`].filter(Boolean).join(' · ')
         return <>{fmtDate(r.expiration_date)}{extra && <small>{extra}</small>}</>
       },
     },
-    { id: 'status', label: 'Status', nowrap: true, render: r => <StatusBadge status={r.status} /> },
-    { id: 'pos_qoh', label: 'POS On Hand', align: 'right', render: r => r.pos_qoh != null ? fmtQty(r.pos_qoh) : '—' },
+    { id: 'status', label: 'Status', nowrap: true, width: 110, render: r => <StatusBadge status={r.status} /> },
     {
-      id: 'entered', label: 'Entered', nowrap: true,
+      id: 'left', label: 'Left', align: 'right', nowrap: true, width: 80,
+      render: r => {
+        if (!r.expiration_id || r.quantity == null) return '—'
+        if (Number(r.waiting_pos)) return <>{fmtQty(r.quantity)}<small>not in POS yet</small></>
+        return <>{fmtQty(r.left_now)}<small>of {fmtQty(r.quantity)}</small></>
+      },
+    },
+    {
+      id: 'pos_qoh', label: 'POS On Hand', align: 'right', nowrap: true, width: 100,
+      render: r => r.pos_qoh == null ? '—' : <>{fmtQty(r.pos_qoh)}{Number(r.undated_qty) > 0 && <small style={{ color: STATUS_COLORS.near }}>{fmtQty(r.undated_qty)} no date</small>}</>,
+    },
+    {
+      id: 'cost', label: 'Cost', align: 'right', nowrap: true, width: 90, defaultHidden: true,
+      render: r => <>{money(r.unit_cost)}<small>case {money(r.case_cost)}</small></>,
+    },
+    {
+      id: 'entered', label: 'Entered', nowrap: true, width: 140,
       render: r => r.expiration_id
         ? <>{fmtStamp(r.created_at)}<small>{[r.created_by, r.invoice_number && `Invoice ${r.invoice_number}`].filter(Boolean).join(' · ')}</small></>
         : '—',
     },
-    { id: 'updated_at', label: 'Last Updated', nowrap: true, render: r => r.updated_at ? <>{fmtStamp(r.updated_at)}{r.updated_by && <small>{r.updated_by}</small>}</> : '—' },
+    { id: 'updated_at', label: 'Last Updated', nowrap: true, width: 150, defaultHidden: true, render: r => r.updated_at ? <>{fmtStamp(r.updated_at)}{r.updated_by && <small>{r.updated_by}</small>}</> : '—' },
     {
-      id: 'action', label: 'Action', locked: true, nowrap: true,
+      id: 'action', label: 'Action', locked: true, nowrap: true, width: 190,
       render: r => (
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div className="exp-actions">
           {canEdit && (
-            <button type="button" className={`inv-btn ${r.expiration_id ? '' : 'primary'}`} onClick={() => setEditing(r)}>
-              {r.expiration_id ? 'Update Expiration' : 'Set Expiration'}
+            <button type="button" className={`inv-btn ${r.expiration_id ? '' : 'primary'}`} onClick={() => setEditing(r)}
+              title={r.expiration_id ? 'Correct this batch (date, lot, quantity)' : 'Add the first expiration date'}>
+              {r.expiration_id ? 'Update' : 'Set date'}
             </button>
           )}
-          {canEdit && r.expiration_id && <button type="button" className="inv-btn" onClick={() => setEditing({ ...r, isNewBatch: true })}>New Batch</button>}
-          {(r.expiration_id || Number(r.closed_count) > 0) && <button type="button" className="inv-btn" onClick={() => setHistoryRow(r)}>View History</button>}
+          {canEdit && r.expiration_id && <button type="button" className="inv-btn" onClick={() => setEditing({ ...r, isNewBatch: true })} title="Add another batch for this product + vendor">+ Batch</button>}
+          {(r.expiration_id || Number(r.closed_count) > 0) && <button type="button" className="inv-btn" onClick={() => setHistoryRow(r)} title="All batches and changes">History</button>}
           {!canEdit && !r.expiration_id && !Number(r.closed_count) && <span style={{ opacity: 0.5 }}>—</span>}
         </div>
       ),
@@ -528,44 +573,57 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const firstRow = total ? (page - 1) * pageSize + 1 : 0
   const lastRow = Math.min(total, page * pageSize)
-  const neutralBorder = 'var(--orv-grid, rgba(148,163,184,.35))'
 
   return (
-    <div className="inv-catalog">
-      <div className="inv-panel-head" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-        <div>
-          <h3 style={{ margin: 0, letterSpacing: '0.04em' }}>EXPIRATION</h3>
-          <div style={{ fontSize: 13, opacity: 0.7, marginTop: 2 }}>Track expiration dates by product and vendor.</div>
+    <div className="inv-catalog exp-page">
+      <div className="exp-head">
+        <div className="exp-head-text">
+          <h2>Expiration</h2>
+          <p>Track expiration dates by product and vendor. POS on-hand decides how many units are left.</p>
+          {!canEdit && serverCanEdit === false && (
+            <p className="exp-viewonly">View only — ask a manager to add or update expiration dates.</p>
+          )}
         </div>
-        {!canEdit && serverCanEdit === false && (
-          <span style={{ fontSize: 12, opacity: 0.7 }}>View only — ask a manager to add or update expiration dates.</span>
-        )}
+        <div className="exp-switch" role="tablist" aria-label="Expiration view">
+          <button type="button" role="tab" aria-selected={view === 'batches'} className={view === 'batches' ? 'active' : ''} onClick={() => setView('batches')}>Batches</button>
+          <button type="button" role="tab" aria-selected={view === 'undated'} className={view === 'undated' ? 'active' : ''} onClick={() => setView('undated')}>
+            Needs a date{undatedCount ? <span className="exp-switch-count">{undatedCount}</span> : null}
+          </button>
+        </div>
       </div>
 
-      <div className="inv-stat-row inv-exp-stats">
+      {/* Mounted once so the count shows on the button; hidden while on Batches */}
+      <div className="exp-view" hidden={view !== 'undated'}>
+        <ExpirationNeedsDate token={token} canEdit={canEdit} onCount={setUndatedCount} onChanged={load} />
+      </div>
+
+      <div className="exp-view" hidden={view !== 'batches'}>
+      {/* Status cards double as the status filter (click again on Total to show everything) */}
+      <div className="exp-stats">
         {[
-          ['all', 'Total Records', counts?.records, null, 'Open expiration batches'],
-          ['expired', 'Expired', counts?.expired, STATUS_COLORS.expired, 'Expiration date has passed'],
-          ['near', 'Near Expiry', counts?.near, STATUS_COLORS.near, nearDays ? `Expires within ${nearDays} days` : ''],
-          ['good', 'Good', counts?.good, null, nearDays ? `Expires in more than ${nearDays} days` : ''],
-          ['none', 'No Expiry', counts?.none, null, 'Product + vendor rows with no expiration recorded yet'],
+          ['all', 'Total', counts?.records, null, 'Open batches'],
+          ['expired', 'Expired', counts?.expired, STATUS_COLORS.expired, 'Date has passed'],
+          ['near', 'Near expiry', counts?.near, STATUS_COLORS.near, nearDays ? `Within ${nearDays} days` : 'Expiring soon'],
+          ['good', 'Good', counts?.good, null, nearDays ? `More than ${nearDays} days` : 'Not close yet'],
+          ['used', 'Used up', counts?.used, null, 'POS shows none left'],
+          ['none', 'No date yet', counts?.none, null, 'Product + vendor without a date'],
         ].map(([id, label, value, color, hint]) => {
-          const active = status === id && id !== 'all'
-          const tint = color && value > 0 ? color : null
+          const active = status === id
+          const alert = color && value > 0
           return (
-            <div
+            <button
               key={id}
-              role="button"
-              tabIndex={0}
+              type="button"
+              className={`exp-stat${active ? ' active' : ''}${alert ? ' alert' : ''}`}
+              style={alert ? { '--exp-c': color } : undefined}
               aria-pressed={active}
-              title={hint ? `${hint} — click to filter` : 'Click to filter'}
+              title={`${hint} — click to filter`}
               onClick={() => selectStatus(id)}
-              onKeyDown={e => { if (e.key === 'Enter') selectStatus(id) }}
-              style={{ borderTopColor: tint || neutralBorder, cursor: 'pointer', boxShadow: active ? `inset 0 0 0 2px ${tint || '#6366f1'}` : undefined }}
             >
-              <span>{label}</span>
-              <strong style={{ color: tint || 'inherit' }}>{value != null ? value.toLocaleString() : '—'}</strong>
-            </div>
+              <span className="exp-stat-label">{label}</span>
+              <strong>{value != null ? value.toLocaleString() : (loading ? '…' : '—')}</strong>
+              <small>{hint}</small>
+            </button>
           )
         })}
       </div>
@@ -578,64 +636,65 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
         </div>
       )}
 
-      <section className="inv-panel">
+      <section className="inv-panel exp-panel">
         <div className="inv-panel-head">
-          <h3>Expiration Records</h3>
+          <h3>Expiration batches{status !== 'all' ? ` · ${STATUS_LABELS[status] || status}` : ''}</h3>
           <div className="orv-panel-corner">
-            <span style={{ fontSize: 13, opacity: 0.7 }}>
+            <span style={{ fontSize: 13, opacity: 0.8 }}>
               {loading ? 'Loading…' : `${total.toLocaleString()} row${total === 1 ? '' : 's'}`}
             </span>
             {columns.menu}
           </div>
         </div>
 
-        <div className="inv-tracker-toolbar" style={{ flexWrap: 'wrap' }}>
-          <input
-            className="inv-input"
-            type="search"
-            style={{ flex: '1 1 260px' }}
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search by item, UPC, item code, vendor, or lot…"
-            aria-label="Search expiration records"
-          />
-          <select className="inv-input" style={{ maxWidth: 180 }} value={status} onChange={e => selectStatus(e.target.value)} aria-label="Expiration status">
-            {STATUS_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
-          <select className="inv-input" style={{ maxWidth: 240 }} value={vendor} onChange={changeFilter(setVendor)} aria-label="Vendor">
-            <option value="">All Vendors</option>
-            <option value="none">No Vendor</option>
-            {vendors.map(v => <option key={v.id} value={String(v.pos_vendor_id)}>{v.name}</option>)}
-          </select>
-          <select className="inv-input" style={{ maxWidth: 240 }} value={department} onChange={changeFilter(setDepartment)} aria-label="Department">
-            <option value="">All Expiration Departments</option>
-            {departments.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
-          </select>
-          {/* No Expiry rows have no date, so a date range can't apply to them */}
-          <div title={status === 'none' ? 'Date filters don’t apply to No Expiry rows' : undefined}>
-            <DateRangePicker
-              from={fromDate}
-              to={toDate}
-              disabled={status === 'none'}
-              placeholder="Expiry dates"
-              onChange={(f, t) => { setFromDate(f); setToDate(t); setPage(1) }}
+        <div className="exp-filters">
+          <div className="exp-filter-row">
+            <input
+              className="inv-input exp-search"
+              type="search"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Search item, UPC, item code, vendor or lot…"
+              aria-label="Search expiration records"
             />
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-            Sort
-            <select className="inv-input" style={{ maxWidth: 200 }} value={sort} onChange={changeFilter(setSort)} aria-label="Sort by">
-              {SORT_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            <select className="inv-input exp-select" value={vendor} onChange={changeFilter(setVendor)} aria-label="Vendor">
+              <option value="">All vendors</option>
+              <option value="none">No vendor</option>
+              {vendors.map(v => <option key={v.id} value={String(v.pos_vendor_id)}>{v.name}</option>)}
             </select>
-          </label>
-          <button
-            type="button"
-            className="inv-btn"
-            title={dir === 'asc' ? 'Ascending — click for descending' : 'Descending — click for ascending'}
-            onClick={() => { setDir(d => d === 'asc' ? 'desc' : 'asc'); setPage(1) }}
-          >
-            {dir === 'asc' ? '↑ Asc' : '↓ Desc'}
-          </button>
-          {(hasFilters || sort !== 'status' || dir !== 'asc') && <button type="button" className="inv-btn" onClick={clearFilters}>Clear</button>}
+            <select className="inv-input exp-select" value={department} onChange={changeFilter(setDepartment)} aria-label="Department">
+              <option value="">All departments</option>
+              {departments.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
+            </select>
+          </div>
+          <div className="exp-filter-row">
+            {/* No-date rows have no date, so a date range can't apply to them */}
+            <div title={status === 'none' ? 'Date filters don’t apply to rows without a date' : undefined}>
+              <DateRangePicker
+                from={fromDate}
+                to={toDate}
+                disabled={status === 'none'}
+                placeholder="Expiry dates"
+                onChange={(f, t) => { setFromDate(f); setToDate(t); setPage(1) }}
+              />
+            </div>
+            <div className="exp-sort">
+              <span>Sort by</span>
+              <select className="inv-input exp-select exp-sort-select" value={sort} onChange={changeFilter(setSort)} aria-label="Sort by">
+                {SORT_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+              <button
+                type="button"
+                className="inv-btn"
+                title={dir === 'asc' ? 'Ascending — click for descending' : 'Descending — click for ascending'}
+                aria-label={dir === 'asc' ? 'Ascending' : 'Descending'}
+                onClick={() => { setDir(d => d === 'asc' ? 'desc' : 'asc'); setPage(1) }}
+              >
+                {dir === 'asc' ? '↑' : '↓'}
+              </button>
+            </div>
+            {(hasFilters || sort !== 'status' || dir !== 'asc') && <button type="button" className="inv-btn exp-clear" onClick={clearFilters}>Clear filters</button>}
+          </div>
         </div>
 
         <DataTable
@@ -643,7 +702,6 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
           rows={rows}
           rowKey={rowKey}
           loading={loading}
-          minWidth={1100}
           emptyMessage="No expiration records found."
         />
 
@@ -664,6 +722,7 @@ export default function InventoryExpiration({ session, canEdit: canEditProp = fa
           </div>
         )}
       </section>
+      </div>
 
       {editing && <ExpirationDrawer row={editing} token={token} onClose={() => setEditing(null)} onSaved={onSaved} />}
       {historyRow && (

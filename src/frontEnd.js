@@ -21,6 +21,10 @@ export const ROUTER_BASENAME = IS_FRONT_END_URL ? FRONT_END_BASE : BACK_END_BASE
 export const LABEL_STATION_PATH = appPath('/labels')
 export const IS_LABEL_STATION_URL = new RegExp(`^${BASE_PATTERN}/labels(/|$)`).test(window.location.pathname)
 
+// /counting: the count station (CountStation.jsx), started from main.jsx instead of App.
+export const COUNT_STATION_PATH = appPath('/counting')
+export const IS_COUNT_STATION_URL = new RegExp(`^${BASE_PATTERN}/counting(/|$)`).test(window.location.pathname)
+
 // /forms/<token>: an employee filling in their forms from a private link (EmployeeFormsPage.jsx), no sign-in.
 export const EMPLOYEE_FORMS_PATTERN = new RegExp(`^${BASE_PATTERN}/forms/([A-Za-z0-9_-]+)/?$`)
 export const IS_EMPLOYEE_FORMS_URL = EMPLOYEE_FORMS_PATTERN.test(window.location.pathname)

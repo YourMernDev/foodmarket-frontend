@@ -17,6 +17,8 @@ import {
   fetchTimeClockSchedules,
   fetchTimeClockStatus,
   postSchedulePost,
+  fetchScheduleEmails,
+  setScheduleEmailOptOut,
   saveScheduleNotes,
   updateTimeClockEntry,
   updateTimeClockSchedule,
@@ -37,6 +39,7 @@ import StaffPortalLogin from './StaffPortalLogin.jsx'
 import EmployeePreviewDrawer from './EmployeePreviewDrawer.jsx'
 import OpenShiftsTab, { OPEN_SHIFT_ACTIVE, OPEN_SHIFT_TAKEN, OpenShiftStatusPill, ReassignShiftModal, ReleaseShiftModal } from './OpenShiftsTab.jsx'
 import { usePersistedView } from '../persistedView.js'
+import { coversShift, dayAvailability, describeDay, outsideReason, useScheduleAvailability } from '../availabilityUtils.js'
 
 const ENTRY_KEY = 'orvion_time_clock_entries'
 const EMPLOYEE_KEY = 'orvion_time_clock_employees'
@@ -649,6 +652,16 @@ function nextEmployeeId(employees) {
   return String((ids.length ? Math.max(...ids) : 1000) + 1)
 }
 
+// One outlined Markt-style box with its label on the border (Time Clock → Employees editor).
+function EmpField({ label, wide = false, children }) {
+  return (
+    <label className={`vfield has-input${wide ? ' vfield-wide' : ''}`}>
+      <span className="vfield-label">{label}</span>
+      {children}
+    </label>
+  )
+}
+
 function emptyEmployeeForm(employees, dept) {
   return {
     name: '',
@@ -664,6 +677,7 @@ function emptyEmployeeForm(employees, dept) {
     ssnClear: false,
     portalLink: '',
     frontEndRoleId: '',
+    emailOptOut: false,
     active: true,
   }
 }
@@ -1139,9 +1153,10 @@ async function downloadSchedulePdf(employeeGroups, weekDays, scheduleCellMap, de
   doc.save(`schedule-${weekStart}-to-${weekEnd}.pdf`)
 }
 
-function downloadCsv(rows, fromDate, toDate, ssnByEmployeeId = null) {
+function downloadCsv(rows, fromDate, toDate, ssnByEmployeeId = null, withPay = true) {
   const withSsn = !!ssnByEmployeeId
-  const header = ['Date', 'Employee Name', 'Employee ID', ...(withSsn ? ['SSN'] : []), 'Clock In', 'Clock Out', 'Total Hours', 'Hourly Rate', 'Estimated Pay', 'Status', 'Notes']
+  // "Include pay" unticked → no Hourly Rate / Estimated Pay columns.
+  const header = ['Date', 'Employee Name', 'Employee ID', ...(withSsn ? ['SSN'] : []), 'Clock In', 'Clock Out', 'Total Hours', ...(withPay ? ['Hourly Rate', 'Estimated Pay'] : []), 'Status', 'Notes']
   const csvRows = [
     header,
     ...rows.map(row => [
@@ -1152,8 +1167,7 @@ function downloadCsv(rows, fromDate, toDate, ssnByEmployeeId = null) {
       formatDateTime(row.clockIn),
       formatDateTime(row.clockOut),
       hours(row.totalHours),
-      Number(row.rate || 0).toFixed(2),
-      Number(row.estimatedPay || 0).toFixed(2),
+      ...(withPay ? [Number(row.rate || 0).toFixed(2), Number(row.estimatedPay || 0).toFixed(2)] : []),
       row.status,
       row.notes,
     ]),
@@ -1170,7 +1184,7 @@ function downloadCsv(rows, fromDate, toDate, ssnByEmployeeId = null) {
   URL.revokeObjectURL(url)
 }
 
-async function downloadSummaryPdf(summaryByEmployee, totals, fromDate, toDate, deptName, visibleCols, ssnByEmployeeId = {}) {
+async function downloadSummaryPdf(summaryByEmployee, totals, fromDate, toDate, deptName, visibleCols, ssnByEmployeeId = {}, showTotals = true, showPay = true) {
   const { jsPDF } = await import('jspdf')
   const logo = await loadPdfLogo()
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' })
@@ -1193,7 +1207,8 @@ async function downloadSummaryPdf(summaryByEmployee, totals, fromDate, toDate, d
     { key: 'ssn', label: 'SSN', w: 32 },
     { key: 'needsFix', label: 'STATUS', w: 30 },
   ]
-  const cols = allCols.filter(c => visibleCols[c.key])
+  // "Pay on PDF" unticked → no EST. PAY column and no Estimated Pay box.
+  const cols = allCols.filter(c => visibleCols[c.key] && (showPay || c.key !== 'estPay'))
   const totalBase = cols.reduce((s, c) => s + c.w, 0)
   const scale = usableW / totalBase
   cols.forEach(c => { c.w = c.w * scale })
@@ -1218,12 +1233,12 @@ async function downloadSummaryPdf(summaryByEmployee, totals, fromDate, toDate, d
   }
 
   function drawSummaryCards(y) {
-    const cardW = (usableW - 12) / 3
     const cards = [
       { label: 'Total Hours', value: hours(totals.hours) },
-      { label: 'Estimated Pay', value: money(totals.pay) },
+      ...(showPay ? [{ label: 'Estimated Pay', value: money(totals.pay) }] : []),
       { label: 'Needs Fix', value: String(totals.incomplete) },
     ]
+    const cardW = (usableW - 6 * (cards.length - 1)) / cards.length
     cards.forEach((card, i) => {
       const x = margin + i * (cardW + 6)
       doc.setDrawColor(4, 75, 84)
@@ -1295,7 +1310,8 @@ async function downloadSummaryPdf(summaryByEmployee, totals, fromDate, toDate, d
 
   let page = 1
   drawHeader()
-  let y = drawSummaryCards(34)
+  // Total boxes only with "See the total boxes in Hours Summary" (timeClock.viewTotals).
+  let y = showTotals ? drawSummaryCards(34) : 34
   y = drawTableHeader(y)
 
   summaryByEmployee.forEach((row, idx) => {
@@ -1448,6 +1464,24 @@ async function downloadEmployeePdf(employees, config, visibleCols) {
   doc.save(`employees-${new Date().toISOString().slice(0, 10)}.pdf`)
 }
 
+// Show / hide the Hours Summary amounts — same eye button as Finance.
+function SummaryEye({ on, onToggle }) {
+  return (
+    <button type="button" className={`tc-summary-eye${on ? ' on' : ''}`} onClick={onToggle}
+      title={on ? 'Hide amounts' : 'Show amounts'} aria-label={on ? 'Hide amounts' : 'Show amounts'} aria-pressed={on}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+        {!on && <line x1="3" y1="3" x2="21" y2="21" />}
+      </svg>
+    </button>
+  )
+}
+
+function isUnrestrictedTotals(access, adminOverride) {
+  return Boolean(adminOverride) || access.any(['*', 'timeClock.viewTotals'])
+}
+
 function useConfirm() {
   const [state, setState] = useState(null)
   const confirm = (message, options = {}) => new Promise(resolve => setState({ message, options, resolve }))
@@ -1497,6 +1531,12 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   const [scheduleForm, setScheduleForm] = useState(() => emptyScheduleForm(readClockEmployees(config), dept))
   const [shiftRepeat, setShiftRepeat] = useState(() => emptyShiftRepeat(todayISO()))
   const [editingEmployeeId, setEditingEmployeeId] = useState('')
+  // Snapshot of the employee form as loaded; differs from employeeForm = unsaved changes.
+  // Schedule shift editor: typed-but-not-saved flag, and the empty day picked for a new shift.
+  const [shiftDirty, setShiftDirty] = useState(false)
+  const [shiftCell, setShiftCell] = useState(null)
+  const [shiftEditorOpen, setShiftEditorOpen] = useState(false)
+  const [empBaseline, setEmpBaseline] = useState(() => JSON.stringify(employeeForm))
   const [editingScheduleId, setEditingScheduleId] = useState('')
   const [clockId, setClockId] = useState('')
   const [notice, setNotice] = useState('')
@@ -1571,11 +1611,51 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // filter state above, and never re-fetches: summaryRows/summaryByEmployee
   // below are derived from data already loaded for the tab.
   const [summaryExpanded, setSummaryExpanded] = useState(false)
+  // Eye button (like Finance): total boxes start hidden on every visit.
+  const [showSummaryTotals, setShowSummaryTotals] = useState(false)
+  // Hours Summary PDF: include pay amounts? Remembered per browser.
+  const [pdfShowPay, setPdfShowPay] = useState(() => { try { return localStorage.getItem('orv_tc_pdf_pay') !== '0' } catch { return true } })
+  const togglePdfShowPay = (on) => { setPdfShowPay(on); try { localStorage.setItem('orv_tc_pdf_pay', on ? '1' : '0') } catch {} }
   const [scheduleEmpQuery, setScheduleEmpQuery] = useState('')
   const [scheduleEmpOpen, setScheduleEmpOpen] = useState(false)
   const [activityEmpQuery, setActivityEmpQuery] = useState('')
   const [activityEmpOpen, setActivityEmpOpen] = useState(false)
   const [summaryPopup, setSummaryPopup] = useState(null)
+  const summaryBackdropPress = useRef(false)
+  // Adjust Hours pop-up. Plain text boxes (decimal keypad on tablets) instead of
+  // type="number", Enter saves, and a typed value that isn't a number is ignored
+  // instead of silently becoming 0.
+  const readAdjustNumber = id => {
+    const el = document.getElementById(id)
+    const raw = String(el?.value || '').trim().replace(',', '.').replace(/\s+/g, '')
+    const n = raw === '' ? NaN : Number(raw)
+    if (!Number.isFinite(n)) { el?.focus(); return null }
+    return n
+  }
+  // Adjustments are temporary on purpose (user's choice 2026-12-07): they're never
+  // saved, so a page refresh always shows the real clocked hours again.
+  const storeAdjustment = hours => {
+    if (!summaryPopup) return
+    const empId = clockEmployeeId(summaryPopup.employee)
+    setHourAdjustments(prev => ({ ...prev, [empId]: Math.round(hours * 100) / 100 }))
+    setSummaryPopup(null)
+  }
+  const setFinalHours = () => {
+    const val = readAdjustNumber('tc-adjust-input')
+    if (val === null || val < 0) return
+    storeAdjustment(val - summaryPopup.rawHours)
+  }
+  const applyCustomAdjustment = () => {
+    const val = readAdjustNumber('tc-adjust-custom')
+    if (val === null) return
+    storeAdjustment(val)
+  }
+  // When the on-screen keyboard opens, the pop-up gets shorter — scroll the box
+  // being typed in back into view so it never ends up hidden behind the keyboard.
+  const keepAdjustInputVisible = e => {
+    const el = e.currentTarget
+    setTimeout(() => { if (document.activeElement === el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }) }, 350)
+  }
   const [hourAdjustments, setHourAdjustments] = useState({})
   const [empColMenu, setEmpColMenu] = useState(false)
   const [empCols, setEmpCols] = useState({ sr: true, name: true, id: true, department: true, rate: true, paymentMethod: true, ssn: false, phone: false, email: false, status: true, actions: true })
@@ -1595,6 +1675,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   const canManage = !standalone && (adminOverride || access.any(['timeClock.viewAll', 'timeClock.viewOwnDept', 'timeClock.payrollExport', 'timeClock.postSchedule', 'timeClock.scheduleManageOwn', 'timeClock.scheduleViewAll', 'timeClock.scheduleManageAll']))
   const isUnrestricted = access.has('*') || adminOverride
   const canViewSsn = access.any(['*', 'timeClock.viewSsn', 'timeClock.payrollExport'])
+  // Hours Summary total boxes (Total Hours … Estimated Pay, Needs Fix) — like Finance's amount cards.
+  const canViewTotals = isUnrestrictedTotals(access, adminOverride)
   const canEmployeeDocs = access.has('timeClock.employeeDocuments')
   const canStaffLogins = access.has('timeClock.staffLogins')
   const canSendEmployeeForms = access.has('timeClock.onboardingForms')
@@ -1617,10 +1699,27 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     || (access.has('timeClock.postSchedule') && access.has('timeClock.viewAll'))
   const scheduleViewAll = scheduleManageAll || access.has('timeClock.scheduleViewAll') || access.has('timeClock.viewAll')
   const scheduleManageOwn = scheduleManageAll || access.has('timeClock.scheduleManageOwn') || access.has('timeClock.postSchedule')
-  // Locked to own department only when the user can't browse other departments at all
+  // Departments whose schedules I manage: my own + "Also manages these departments"
+  // (Settings → Employees). The server is the source of truth (GET /time-clock/my-departments).
+  const [mySchedDeptsRaw, setMySchedDeptsRaw] = useState(null)
+  useEffect(() => {
+    if (!canManage || !API_BASE || !session?.token) return undefined
+    let live = true
+    fetch(`${API_BASE}/time-clock/my-departments`, { headers: { Authorization: `Bearer ${session.token}` } })
+      .then(r => (r.ok ? r.json() : null)).then(d => { if (live && d?.ok && Array.isArray(d.depts)) setMySchedDeptsRaw(d.depts) }).catch(() => {})
+    return () => { live = false }
+  }, [canManage, session?.token]) // eslint-disable-line react-hooks/exhaustive-deps
+  const mySchedDepts = mySchedDeptsRaw && mySchedDeptsRaw.length ? mySchedDeptsRaw : [myDeptId]
+  const managesSchedDept = d => scheduleManageAll || (scheduleManageOwn && mySchedDepts.includes(d))
+  // Locked to my department(s) only when the user can't browse other departments at all
   const scheduleDeptLocked = !scheduleManageAll && !scheduleViewAll
-  const effectiveScheduleDept = scheduleDeptLocked ? myDeptId : postedScheduleDepartment
-  const canManageEffectiveScheduleDept = scheduleManageAll || (scheduleManageOwn && effectiveScheduleDept === myDeptId)
+  const effectiveScheduleDept = scheduleDeptLocked ? (mySchedDepts.includes(postedScheduleDepartment) ? postedScheduleDepartment : myDeptId) : postedScheduleDepartment
+  const canManageEffectiveScheduleDept = managesSchedDept(effectiveScheduleDept)
+  // Several departments: until an employee is picked, the Add Shift form follows the department picker.
+  useEffect(() => {
+    if (!scheduleDeptLocked || mySchedDepts.length < 2 || scheduleForm.employeeId) return
+    if (scheduleForm.departmentId !== effectiveScheduleDept) setScheduleForm(f => ({ ...f, departmentId: effectiveScheduleDept, workArea: '' }))
+  }, [effectiveScheduleDept, scheduleDeptLocked, mySchedDepts.length, scheduleForm.employeeId]) // eslint-disable-line react-hooks/exhaustive-deps
   // Phase 2A: Draft vs Posted for the currently-selected department/week.
   // "isWeekPosted" is a hoisted function declaration further down that reads
   // the live schedulePosts state — safe to use here.
@@ -1630,6 +1729,115 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   const hasBackend = Boolean(API_BASE)
   const activeEmployees = employees.filter(emp => emp.active !== false)
   const employeeMap = useMemo(() => new Map(employees.map(emp => [clockEmployeeId(emp), emp])), [employees])
+  // Availability (Schedule section) for the schedule builder: the week on screen
+  // plus the weeks a repeating shift can reach. Shading, Add Shift warnings and
+  // Reassign ranking all read this. Warnings only — never blocks a save.
+  const scheduleAvailability = useScheduleAvailability(
+    session?.token, scheduleWeekStart, addDaysISO(scheduleWeekStart, 62),
+    hasBackend && canManage && active === 'schedule' && (scheduleManageOwn || scheduleViewAll)
+  )
+  const availPeople = scheduleAvailability.people
+  const [showAvailability, setShowAvailability] = useState(() => { try { return localStorage.getItem('tc_show_availability') !== '0' } catch { return true } })
+  // Schedule emails for the department/week on screen (who was emailed, auto-post).
+  const [scheduleEmails, setScheduleEmails] = useState(null) // { emails, settings, smtpReady } | null
+  const [scheduleEmailsOpen, setScheduleEmailsOpen] = useState(false)
+  const [scheduleEmailsReload, setScheduleEmailsReload] = useState(0)
+  useEffect(() => {
+    if (!hasBackend || !session?.token || !canManage || active !== 'schedule' || effectiveScheduleDept === 'all') { setScheduleEmails(null); return undefined }
+    let cancelled = false
+    fetchScheduleEmails(session.token, effectiveScheduleDept, scheduleWeekStart)
+      .then(data => { if (!cancelled) setScheduleEmails(data) })
+      .catch(() => { if (!cancelled) setScheduleEmails(null) })
+    return () => { cancelled = true }
+  }, [session?.token, active, effectiveScheduleDept, scheduleWeekStart, scheduleEmailsReload]) // eslint-disable-line react-hooks/exhaustive-deps
+  function toggleShowAvailability() {
+    setShowAvailability(v => { try { localStorage.setItem('tc_show_availability', v ? '0' : '1') } catch {} return !v })
+  }
+
+  // Shifts outside someone's availability, and weeks that go over their own
+  // weekly hours limit, for a list of new/changed shifts of ONE employee.
+  // → { outside: [{ shift, reason }], overMax: [{ weekStart, hours, max }] }
+  function availabilityIssues(employeeId, list, excludeId = null) {
+    const entry = availPeople[employeeId]
+    const result = { outside: [], overMax: [] }
+    if (!entry || !list.length) return result
+    for (const shift of list) {
+      if (coversShift(entry, shift.date, shift.startTime, shift.endTime) === 'no') result.outside.push({ shift, reason: outsideReason(entry, shift.date) })
+    }
+    const max = Number(entry.maxHours)
+    if (entry.maxHours != null && Number.isFinite(max) && max > 0) {
+      const weeks = [...new Set(list.map(s => mondayOfISO(s.date)))]
+      for (const weekStart of weeks) {
+        const weekEnd = addDaysISO(weekStart, 6)
+        const inWeek = s => s.date >= weekStart && s.date <= weekEnd
+        const existing = schedules.filter(s => inWeek(s) && s.id !== excludeId && !NON_WORKING_STATUSES.includes(s.status))
+        const adding = list.filter(inWeek).map(s => ({ ...s, employeeId, status: 'Scheduled' }))
+        const hours = computeWeeklyHoursByEmployee([...existing, ...adding]).get(employeeId) || 0
+        if (hours > max + 0.001) result.overMax.push({ weekStart, hours, max })
+      }
+    }
+    return result
+  }
+
+  // Asks once before saving shifts that go against someone's availability.
+  // → { ok: false } cancelled | { ok: true, skip: Set<shift> } (skip = leave those days out)
+  async function confirmAvailabilityIssues(employeeId, list, excludeId = null, verb = 'Add') {
+    const { outside, overMax } = availabilityIssues(employeeId, list, excludeId)
+    if (!outside.length && !overMax.length) return { ok: true, skip: new Set() }
+    const name = employeeName(employeeMap.get(employeeId)) || employeeId
+    const canSkip = outside.length > 0 && outside.length < list.length
+    const proceed = await confirm(
+      <>
+        <strong>{name}</strong> said they can't work {outside.length === 1 && list.length === 1 ? 'this shift' : 'some of these shifts'}:
+        {outside.map(({ shift, reason }) => (
+          <span key={`${shift.date}_${shift.startTime}`} className="tc-overlap-line">
+            {REPEAT_WEEKDAYS[weekdayIndexISO(shift.date)]} {shift.date.slice(5)} {shiftTimeRangeText(shift.startTime, shift.endTime)} — {reason}
+          </span>
+        ))}
+        {overMax.map(o => (
+          <span key={o.weekStart} className="tc-overlap-line">
+            Week of {o.weekStart.slice(5)}: {o.hours.toFixed(1)} hrs — over their limit of {o.max} hrs a week
+          </span>
+        ))}
+      </>,
+      { confirmLabel: `${verb} anyway`, cancelLabel: canSkip ? 'Skip those days' : 'Cancel' }
+    )
+    if (proceed) return { ok: true, skip: new Set() }
+    if (canSkip) return { ok: true, skip: new Set(outside.map(o => o.shift)) }
+    return { ok: false }
+  }
+
+  // Live note under the Add / Edit Shift times: what this person said they can
+  // work on the picked day(s), and a warning when the shift falls outside it.
+  function renderAvailabilityPreview() {
+    const employeeId = scheduleForm.employeeId
+    if (!employeeId || !scheduleAvailability.loaded) return null
+    const entry = availPeople[employeeId]
+    if (!entry) return <p className="tc-avail-preview unset">No availability set — this person hasn't filled in Schedule → My availability yet.</p>
+    const list = editingScheduleId
+      ? (scheduleForm.date && scheduleForm.startTime && scheduleForm.endTime ? [{ date: scheduleForm.date, startTime: scheduleForm.startTime, endTime: scheduleForm.endTime }] : [])
+      : (scheduleForm.date ? buildShiftRepeatPlan(scheduleForm, shiftRepeat) : [])
+    const firstWeek = list.length ? mondayOfISO(list[0].date) : ''
+    const shown = list.filter(s => mondayOfISO(s.date) === firstWeek)
+    const { outside, overMax } = availabilityIssues(employeeId, list, editingScheduleId || null)
+    const bad = new Set(outside.map(o => o.shift))
+    return (
+      <div className={`tc-avail-preview${outside.length || overMax.length ? ' warn' : ' ok'}`}>
+        <strong>{outside.length || overMax.length ? '⚠ Availability' : '✓ Available'}</strong>
+        {shown.map(s => (
+          <span key={s.date} className={bad.has(s) ? 'bad' : ''}>
+            {REPEAT_WEEKDAYS[weekdayIndexISO(s.date)]} {Number(s.date.slice(8))}: {describeDay(dayAvailability(entry, s.date))}
+          </span>
+        ))}
+        {list.length > shown.length && outside.length > outside.filter(o => shown.includes(o.shift)).length && (
+          <span className="bad">{outside.length - outside.filter(o => shown.includes(o.shift)).length} more repeat day(s) outside availability</span>
+        )}
+        {overMax.map(o => <span key={o.weekStart} className="bad">Week of {o.weekStart.slice(5)}: {o.hours.toFixed(1)} of {o.max} hrs max</span>)}
+        {entry.maxHours != null && !overMax.length && <span className="muted">Max {entry.maxHours} hrs / week</span>}
+        {entry.notes && <span className="muted">Note: {entry.notes}</span>}
+      </div>
+    )
+  }
   const selectedEmployee = employeeMap.get(clockId.trim()) || employees.find(e => (e.employeeId || e.id) === clockId.trim())
 
   const latestSelectedEntry = useMemo(() => {
@@ -1707,6 +1915,16 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     })
     return () => { cancelled = true }
   }, [hasBackend, canManage, session?.token, active, scheduleWeekStart, attendanceStart, attendanceEnd, summaryStart, summaryEnd])
+
+  // Re-fetch the schedule rows already in view — used when a click or save finds
+  // the page's copy out of date (another manager, a Schedule pickup approval).
+  function reloadSchedules() {
+    const { from, to } = schedulesLoadedRef.current
+    if (!hasBackend || !session?.token || !from || !to) return
+    fetchTimeClockSchedules(session.token, { from, to })
+      .then(next => { if (Array.isArray(next)) setSchedules(next) })
+      .catch(() => {})
+  }
 
   // Open Shifts: loaded when its sub-tab or the Schedule grid is open. The
   // server decides what each caller sees (own requests, own dept's open
@@ -1987,11 +2205,15 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   }
 
   function resetEmployeeForm(nextEmployees = employees) {
+    const blank = emptyEmployeeForm(nextEmployees, dept)
     setEditingEmployeeId('')
-    setEmployeeForm(emptyEmployeeForm(nextEmployees, dept))
+    setEmployeeForm(blank)
+    setEmpBaseline(JSON.stringify(blank))
   }
 
   function resetScheduleForm(nextSchedules = schedules) {
+    setShiftDirty(false)
+    setShiftCell(null)
     setEditingScheduleId('')
     setScheduleEmpQuery('')
     setScheduleForm(emptyScheduleForm(employees, dept))
@@ -2122,13 +2344,24 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       : [...employees, { ...cleanEmployee, id: `tc_${Date.now()}` }]
 
     saveEmployees(nextEmployees)
-    setEmployeeNotice(editingEmployeeId ? 'Employee updated.' : 'Employee added.')
-    resetEmployeeForm(nextEmployees)
+    // "Send schedule emails" is stored separately (schedule-emails.php).
+    const before = editingEmployeeId ? employees.find(emp => emp.id === editingEmployeeId) : null
+    if (hasBackend && session?.token && Boolean(before?.emailOptOut) !== Boolean(cleanEmployee.emailOptOut)) {
+      setScheduleEmailOptOut(session.token, employeeId, Boolean(cleanEmployee.emailOptOut))
+        .catch(err => setEmployeeNotice(`Saved, but the email setting didn't: ${err.message}`))
+    }
+    if (editingEmployeeId) {
+      editEmployee(nextEmployees.find(emp => emp.id === editingEmployeeId))
+      setEmployeeNotice('Employee updated.')
+    } else {
+      resetEmployeeForm(nextEmployees)
+      setEmployeeNotice('Employee added.')
+    }
   }
 
   function editEmployee(employee) {
     setEditingEmployeeId(employee.id)
-    setEmployeeForm({
+    const form = ({
       name: employeeName(employee),
       employeeId: clockEmployeeId(employee),
       password: employee.password || '',
@@ -2142,8 +2375,11 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       ssnClear: false,
       portalLink: employee.portalLink || '',
       frontEndRoleId: employee.frontEndRoleId || '',
+      emailOptOut: Boolean(employee.emailOptOut),
       active: employee.active !== false,
     })
+    setEmployeeForm(form)
+    setEmpBaseline(JSON.stringify(form))
     setEmployeeNotice('')
   }
 
@@ -2188,6 +2424,73 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     setEmployeeNotice('Employee deleted. Clock logs are still kept.')
   }
 
+  // Time Clock name matches a main Employees record in another department (same check the table had).
+  function employeeDeptMismatch(employee) {
+    const tcName = employeeName(employee).toLowerCase()
+    const mainEmp = (config.employees || []).find(me =>
+      (me.displayName || `${me.firstName || ''} ${me.lastName || ''}`.trim()).toLowerCase() === tcName
+    )
+    if (!mainEmp || !mainEmp.departmentId || mainEmp.departmentId === employee.departmentId) return null
+    const mainDept = (config.departments || []).find(d => d.id === mainEmp.departmentId)
+    return { mainDeptId: mainEmp.departmentId, mainDeptName: mainDept?.name || mainEmp.departmentId }
+  }
+
+  function fixEmployeeDept(employee, departmentId) {
+    saveEmployees(employees.map(emp => emp.id === employee.id ? { ...emp, departmentId } : emp))
+    if (employee.id === editingEmployeeId) {
+      setEmployeeForm(f => ({ ...f, departmentId }))
+      setEmpBaseline(b => { try { return JSON.stringify({ ...JSON.parse(b), departmentId }) } catch { return b } })
+    }
+  }
+
+  // Copy = a new employee with this one's department, work area, rate, payment and access.
+  function copyEmployee() {
+    const blank = emptyEmployeeForm(employees, dept)
+    const source = employeeForm.name.trim()
+    setEditingEmployeeId('')
+    setEmployeeForm({
+      ...blank,
+      hourlyRate: employeeForm.hourlyRate,
+      departmentId: employeeForm.departmentId,
+      workArea: employeeForm.workArea,
+      paymentMethod: employeeForm.paymentMethod,
+      frontEndRoleId: employeeForm.frontEndRoleId,
+      emailOptOut: employeeForm.emailOptOut,
+    })
+    setEmpBaseline(JSON.stringify(blank))
+    setEmployeeNotice(`Copied from ${source || 'the employee'}: type the new name, then Save.`)
+  }
+
+  function cancelEmployeeChanges() {
+    const saved = editingEmployeeId ? employees.find(emp => emp.id === editingEmployeeId) : null
+    if (saved) editEmployee(saved)
+    else resetEmployeeForm()
+    setEmployeeNotice('')
+  }
+
+  function cancelShiftChanges() {
+    const original = editingScheduleId ? schedules.find(shift => shift.id === editingScheduleId) : null
+    if (original) editSchedule(original)
+    else { resetScheduleForm(); setScheduleNotice('') }
+  }
+
+  // Same as leaveEmployeeEditor, for the Schedule tab's Shift Editor.
+  async function leaveShiftEditor(go) {
+    if (!shiftDirty) return go()
+    if (await confirm('You have not saved this shift. Leave without saving?', { confirmLabel: 'Leave without saving', cancelLabel: 'Stay' })) go()
+  }
+
+  // Run go() now, or after "Leave without saving?" when the employee form has unsaved changes.
+  async function leaveEmployeeEditor(go) {
+    if (!empDirty) return go()
+    const who = employeeForm.name.trim() || (editingEmployeeId ? 'this employee' : 'the new employee')
+    if (await confirm(`You have not saved your changes to ${who}. Leave without saving?`, { confirmLabel: 'Leave without saving', cancelLabel: 'Stay' })) go()
+  }
+
+  function closeShiftEditor() {
+    leaveShiftEditor(() => { resetScheduleForm(); setScheduleNotice(''); setShiftEditorOpen(false) })
+  }
+
   async function saveScheduleForm(event) {
     event.preventDefault()
     if (savingScheduleRef.current) return
@@ -2203,8 +2506,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       setScheduleNotice('End time must be after start time (overnight shifts are not supported yet).')
       return
     }
-    const targetDept = scheduleForm.departmentId || myDeptId
-    if (!scheduleManageAll && !(scheduleManageOwn && targetDept === myDeptId)) {
+    const targetDept = scheduleForm.departmentId || (scheduleDeptLocked ? effectiveScheduleDept : myDeptId)
+    if (!managesSchedDept(targetDept)) {
       setScheduleNotice('You do not have permission to manage schedules for this department.')
       return
     }
@@ -2250,13 +2553,21 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       )
       if (!proceed) return
     }
+    // Availability: only when who/when changed and the shift will be worked.
+    if (!NON_WORKING_STATUSES.includes(scheduleForm.status) && (!editingOriginal
+      || editingOriginal.employeeId !== scheduleForm.employeeId || editingOriginal.date !== scheduleForm.date
+      || editingOriginal.startTime !== scheduleForm.startTime || editingOriginal.endTime !== scheduleForm.endTime)) {
+      const check = await confirmAvailabilityIssues(scheduleForm.employeeId,
+        [{ date: scheduleForm.date, startTime: scheduleForm.startTime, endTime: scheduleForm.endTime }], editingScheduleId || null, 'Save')
+      if (!check.ok) return
+    }
     const cleanShift = {
       ...scheduleForm,
       notes: scheduleForm.notes.trim(),
       updatedAt: new Date().toISOString(),
       // enforce own department for scheduleManageOwn (non-manageAll) users —
       // the backend re-derives and re-checks this independently regardless
-      ...(!scheduleManageAll && { departmentId: myDeptId }),
+      ...(!scheduleManageAll && { departmentId: mySchedDepts.includes(scheduleForm.departmentId) ? scheduleForm.departmentId : myDeptId }),
     }
 
     if (hasBackend && session?.token) {
@@ -2308,7 +2619,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       setScheduleNotice(`End time must be after start time (${REPEAT_WEEKDAYS[weekdayIndexISO(badTime.date)]} ${badTime.date}). Overnight shifts are not supported yet.`)
       return false
     }
-    const departmentId = scheduleManageAll ? targetDept : myDeptId
+    const departmentId = scheduleManageAll || mySchedDepts.includes(targetDept) ? targetDept : myDeptId
     const base = { ...scheduleForm, departmentId, status: 'Scheduled', coveredByEmployeeId: '', notes: scheduleForm.notes.trim() }
     const toAdd = []
     const overlaps = []
@@ -2347,11 +2658,22 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       }
     }
 
-    const skippedOverlap = plan.length - toAdd.length - skippedDuplicate - skippedPosted
+    // Availability (Schedule section): warn once, add anyway or skip those days.
+    let skippedAvailability = 0
+    if (toAdd.length) {
+      const check = await confirmAvailabilityIssues(base.employeeId, toAdd)
+      if (!check.ok) return false
+      if (check.skip.size) {
+        for (let i = toAdd.length - 1; i >= 0; i--) if (check.skip.has(toAdd[i])) { toAdd.splice(i, 1); skippedAvailability++ }
+      }
+    }
+
+    const skippedOverlap = plan.length - toAdd.length - skippedDuplicate - skippedPosted - skippedAvailability
     const summary = added => {
       const parts = [`${added} shift${added === 1 ? '' : 's'} added`]
       if (skippedDuplicate) parts.push(`${skippedDuplicate} skipped (already scheduled)`)
       if (skippedOverlap) parts.push(`${skippedOverlap} skipped (overlap)`)
+      if (skippedAvailability) parts.push(`${skippedAvailability} skipped (not available)`)
       if (skippedPosted) parts.push(`${skippedPosted} skipped (week already posted)`)
       return parts.join('. ') + '.'
     }
@@ -2468,6 +2790,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   }
 
   function editSchedule(shift) {
+    setShiftDirty(false)
     setEditingScheduleId(shift.id)
     const emp = employeeMap.get(shift.employeeId)
     setScheduleEmpQuery(emp ? `${employeeName(emp)} (${clockEmployeeId(emp)})` : '')
@@ -2490,15 +2813,30 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     // Editing controls follow actual manage permissions, not just view access —
     // a scheduleViewAll-only user browsing another department can look but not edit.
     const cellDept = shift?.departmentId || employee.departmentId
-    if (!(scheduleManageAll || (scheduleManageOwn && cellDept === myDeptId))) return
+    if (!managesSchedDept(cellDept)) return
     // Posted weeks are never silently editable by a normal cell click — the
     // manager must go through "Edit Posted Schedule" and confirm first.
     if (isWeekPosted(cellDept, day.iso)) {
       // The posted grid shows the published snapshot — act on the live row it
       // came from (snapshot ids are version-shift ids, not schedule ids).
-      if (shift && shift.sourceScheduleId != null) {
-        shift = schedules.find(s => String(s.id).replace(/^db_/, '') === String(shift.sourceScheduleId)) || null
-        if (!shift) { setScheduleNotice('This shift was changed after posting — refresh and try again.'); return }
+      // A snapshot row with no source id (older posts) is matched by person,
+      // day and hours. If the live row is gone or now belongs to someone else,
+      // the page is out of date: say so and reload instead of acting on it.
+      if (shift && 'sourceScheduleId' in shift) {
+        const snap = shift
+        shift = snap.sourceScheduleId != null
+          ? schedules.find(s => String(s.id).replace(/^db_/, '') === String(snap.sourceScheduleId)) || null
+          : schedules.find(s => s.employeeId === snap.employeeId && s.date === snap.date
+              && String(s.startTime).slice(0, 5) === String(snap.startTime).slice(0, 5)
+              && String(s.endTime).slice(0, 5) === String(snap.endTime).slice(0, 5)) || null
+        if (!shift) {
+          setScheduleNotice('This shift was changed since the page loaded. The schedule was refreshed — click the shift again.')
+          reloadSchedules(); return
+        }
+        if (String(shift.employeeId) !== String(snap.employeeId)) {
+          setScheduleNotice(`This shift now belongs to ${employeeName(employeeMap.get(shift.employeeId)) || 'someone else'}. The schedule was refreshed — click the shift again.`)
+          reloadSchedules(); return
+        }
       }
       // A posted shift: a manager reassigns someone else's shift directly;
       // their own shift opens Day Off / Release.
@@ -2509,11 +2847,20 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       setScheduleNotice('This week has already been posted. Use "Edit Posted Schedule" above to make changes.')
       return
     }
-    setCellModal({ employeeId: clockEmployeeId(employee), employeeName: employeeName(employee), date: day.iso, shift: shift || null })
+    leaveShiftEditor(() => openShiftInEditor(employee, day, shift))
+  }
+
+  // Loads a grid cell into the Shift Editor pop-up.
+  function openShiftInEditor(employee, day, shift) {
+    setShiftEditorOpen(true)
     if (shift) {
       editSchedule(shift)
+      setShiftCell(null)
     } else {
       const deptId = employee.departmentId || scheduleForm.departmentId
+      setShiftCell({ employeeId: clockEmployeeId(employee), employeeName: employeeName(employee), date: day.iso })
+      setShiftDirty(false)
+      setScheduleEmpQuery(`${employeeName(employee)} (${clockEmployeeId(employee)})`)
       setEditingScheduleId('')
       setScheduleForm(f => ({ ...f, employeeId: clockEmployeeId(employee), departmentId: deptId, date: day.iso, startTime: '09:00', endTime: '17:00', status: 'Scheduled', coveredByEmployeeId: '', notes: '' }))
       setShiftRepeat(emptyShiftRepeat(day.iso))
@@ -2523,7 +2870,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
 
   async function deleteSchedule(id) {
     const target = schedules.find(shift => shift.id === id)
-    if (target && !scheduleManageAll && !(scheduleManageOwn && target.departmentId === myDeptId)) {
+    if (target && !managesSchedDept(target.departmentId)) {
       setScheduleNotice('You do not have permission to delete this department\'s schedule.')
       return
     }
@@ -2541,7 +2888,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
       }
     }
     saveSchedules(schedules.filter(shift => shift.id !== id))
-    if (editingScheduleId === id) resetScheduleForm()
+    if (editingScheduleId === id) { resetScheduleForm(); setShiftEditorOpen(false) }
     setScheduleNotice('Scheduled shift deleted.')
   }
 
@@ -2740,7 +3087,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
           result.post,
         ])
         setResumingDraftEditDept('')
-        setScheduleNotice(`${postedDepartmentName} schedule for the week of ${scheduleWeekStart} has been posted${result.versionNumber ? ` as Version ${result.versionNumber}` : ''}.`)
+        setScheduleNotice(`${postedDepartmentName} schedule for the week of ${scheduleWeekStart} has been posted${result.versionNumber ? ` as Version ${result.versionNumber}` : ''}.${result.emailsQueued ? (result.versionNumber > 1 ? ' People whose shifts changed are being emailed.' : ' Everyone on it is being emailed their shifts.') : ''}`)
+        if (result.emailsQueued) setTimeout(() => setScheduleEmailsReload(n => n + 1), 4000)
       }
     } catch (error) {
       setScheduleNotice(error.message || 'Could not post schedule.')
@@ -2813,7 +3161,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // Posted-week action cell for a manager: Reassign while the shift is still
   // "Scheduled" with no release in progress, otherwise say what's going on.
   function postedShiftAction(shift) {
-    const deptManageable = scheduleManageAll || (scheduleManageOwn && shift.departmentId === myDeptId)
+    const deptManageable = managesSchedDept(shift.departmentId)
     if (!deptManageable || !canUseOpenShifts) return <span className="muted-small">Posted — locked</span>
     const release = activeReleaseBySchedule.get(shift.id)
     if (release) return <OpenShiftStatusPill status={release.status === 'Open' ? 'Open' : 'Pending Approval'} />
@@ -2914,6 +3262,29 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   })
   const previewIndex = previewEmpId ? visibleEmployees.findIndex(emp => emp.id === previewEmpId) : -1
   const previewEmployee = previewIndex >= 0 ? visibleEmployees[previewIndex] : null
+  const empDirty = JSON.stringify(employeeForm) !== empBaseline
+
+  // Unsaved employee changes: ask before the sidebar, back, Refresh or Sign Out leave the page,
+  // and let the browser warn on reload / close. Only while the Employees tab is open.
+  const empLeaveRef = useRef(null)
+  const shiftEditorDirty = active === 'schedule' && canManage && shiftDirty
+  empLeaveRef.current = { dirty: (active === 'employees' && canManage && empDirty) || shiftEditorDirty, leave: shiftEditorDirty ? leaveShiftEditor : leaveEmployeeEditor }
+  useEffect(() => {
+    const NAV = '.sidebar .nav-item:not(.nav-group-head), .sidebar .logout-btn, .topbar .mobile-back-btn, .topbar .refresh-btn, .fe-header .fe-icon-btn'
+    let bypass = false
+    const onClick = e => {
+      if (bypass || !empLeaveRef.current?.dirty) return
+      const el = e.target?.closest?.(NAV)
+      if (!el) return
+      e.preventDefault()
+      e.stopPropagation()
+      empLeaveRef.current.leave(() => { bypass = true; try { el.click() } finally { bypass = false } })
+    }
+    const onUnload = e => { if (empLeaveRef.current?.dirty) { e.preventDefault(); e.returnValue = '' } }
+    document.addEventListener('click', onClick, true)
+    window.addEventListener('beforeunload', onUnload)
+    return () => { document.removeEventListener('click', onClick, true); window.removeEventListener('beforeunload', onUnload) }
+  }, [])
 
   const deptEmployeeIds = deptRestricted
     ? new Set(activeEmployees.filter(emp => emp.departmentId === myDeptId).map(emp => clockEmployeeId(emp)))
@@ -2967,7 +3338,8 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
     const who = (shift.status === 'Covered' && shift.coveredByEmployeeId) ? shift.coveredByEmployeeId : shift.employeeId
     if (!summarySchedule.has(who)) summarySchedule.set(who, { regular: 0, extra: 0, pickedUpShifts: [] })
     const bucket = summarySchedule.get(who)
-    if (shift.pickedUp && who === shift.employeeId) { bucket.extra += h; bucket.pickedUpShifts.push(shift) }
+    // A swap is a trade, not extra work — count it as regular hours.
+    if (shift.pickedUp && !shift.pickedUp.swap && who === shift.employeeId) { bucket.extra += h; bucket.pickedUpShifts.push(shift) }
     else bucket.regular += h
   }
 
@@ -3069,7 +3441,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // other departments' rows at all), so this filter is UI consistency, not the security boundary.
   const scheduleRows = schedules
     .filter(shift => shift.date >= scheduleWeekStart && shift.date <= addDaysISO(scheduleWeekStart, 6))
-    .filter(shift => scheduleManageAll || scheduleViewAll || shift.departmentId === myDeptId)
+    .filter(shift => scheduleManageAll || scheduleViewAll || mySchedDepts.includes(shift.departmentId))
     .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
 
   const scheduleWeekDays = weekDaysFrom(scheduleWeekStart)
@@ -3090,14 +3462,23 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // A posted shift handed over through Open Shifts / Reassign moves to the
   // replacement (live row carries `pickedUp`) — show it under them, and the
   // original employee's cell gets the "Shift Released" tag instead.
+  // A Schedule pickup can hand over only part of a shift: the leftover piece is a
+  // new live row (`pickupRest`) that the snapshot doesn't know about — add it.
   const liveScheduleById = new Map(schedules.map(s => [String(s.id).replace(/^db_/, ''), s]))
   const displayRows = isVersionedPosted
-    ? currentVersionData.shifts.map(snap => {
-        const live = snap.sourceScheduleId != null ? liveScheduleById.get(String(snap.sourceScheduleId)) : null
-        return live?.pickedUp && live.employeeId !== snap.employeeId
-          ? { ...snap, employeeId: live.employeeId, startTime: live.startTime, endTime: live.endTime, pickedUp: live.pickedUp }
-          : snap
-      })
+    ? [
+        ...currentVersionData.shifts.map(snap => {
+          const live = snap.sourceScheduleId != null ? liveScheduleById.get(String(snap.sourceScheduleId)) : null
+          return live?.pickedUp && live.employeeId !== snap.employeeId
+            ? { ...snap, employeeId: live.employeeId, startTime: live.startTime, endTime: live.endTime, pickedUp: live.pickedUp }
+            : snap
+        }),
+        ...(() => {
+          const inSnapshot = new Set(currentVersionData.shifts.map(s => String(s.sourceScheduleId)))
+          return scheduleRows.filter(s => s.pickupRest && !inSnapshot.has(String(s.id).replace(/^db_/, ''))
+            && (effectiveScheduleDept === 'all' || s.departmentId === effectiveScheduleDept))
+        })(),
+      ]
     : scheduleRows.filter(shift => effectiveScheduleDept === 'all' || shift.departmentId === effectiveScheduleDept)
 
   // Multiple shifts for the same employee on the same date are both kept —
@@ -3182,13 +3563,13 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
   // on a posted week.
   const mayReleaseShift = shift => canUseOpenShifts && shift.status === 'Scheduled' && !!shift.startTime && shift.date >= todayISO()
     && !activeReleaseBySchedule.has(shift.id)
-    && (shift.employeeId === myEmployeeId || scheduleManageAll || (scheduleManageOwn && shift.departmentId === myDeptId))
+    && (shift.employeeId === myEmployeeId || managesSchedDept(shift.departmentId))
   // "Open Shifts (N)": for staff, upcoming Open shifts they could claim; for
   // managers, requests waiting for their approval plus upcoming Open shifts.
   const openShiftsCount = (() => {
     const today = todayISO()
     const me = openShiftsMe || {}
-    const managesDept = dept => Boolean(me.canManageAll || (me.canManageDept && me.canManageDept === dept))
+    const managesDept = dept => Boolean(me.canManageAll || (me.canManageDepts || (me.canManageDept ? [me.canManageDept] : [])).includes(dept))
     return openShifts.filter(item => {
       if (item.status === 'Pending Approval') return managesDept(item.departmentId)
       if (item.status !== 'Open' || item.date < today) return false
@@ -3253,25 +3634,23 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                   {viewingVersion.version.publishedByName ? ` by ${viewingVersion.version.publishedByName}` : ''}
                   {viewingVersion.version.note ? ` — ${viewingVersion.version.note}` : ''}
                 </p>
-                <div className="tc-table-wrap">
-                  <table className="tc-table">
-                    <thead><tr><th>Date</th><th>Employee</th><th>Shift</th><th>Work Area</th><th>Status</th><th>Notes</th></tr></thead>
-                    <tbody>
-                      {[...viewingVersion.shifts].sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)).map(shift => (
-                        <tr key={shift.id}>
-                          <td>{shift.date}</td>
-                          <td>{shift.employeeName || shift.employeeId}</td>
-                          <td>{shiftText(shift)}</td>
-                          <td>{shift.workArea || '-'}</td>
-                          <td>{shift.status}</td>
-                          <td>{shift.notes || '-'}</td>
-                        </tr>
-                      ))}
-                      {viewingVersion.shifts.length === 0 && (
-                        <tr><td colSpan="6">No shifts in this published version.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
+                {/* Vertical Markt-style cards: the old 6-column table scrolled sideways in this 560px pop-up. */}
+                {viewingVersion.shifts.length === 0 && <p className="muted-small">No shifts in this published version.</p>}
+                <div className="vcard-list">
+                  {[...viewingVersion.shifts].sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)).map(shift => (
+                    <div key={shift.id} className="vcard">
+                      <div className="vcard-head">
+                        <strong>{shift.employeeName || shift.employeeId}</strong>
+                        {shift.status && <span className="vcard-tag">{shift.status}</span>}
+                      </div>
+                      <div className="vfield-grid">
+                        <div className="vfield"><label>Date</label><div>{shift.date}</div></div>
+                        <div className="vfield"><label>Shift</label><div>{shiftText(shift)}</div></div>
+                        <div className="vfield vfield-wide"><label>Work Area</label><div className={shift.workArea ? '' : 'is-empty'}>{shift.workArea || '—'}</div></div>
+                        {shift.notes && <div className="vfield vfield-wide"><label>Notes</label><div>{shift.notes}</div></div>}
+                      </div>
+                    </div>
+                  ))}
                 </div>
                 <div className="tc-form-actions">
                   <button className="settings-secondary-btn" type="button" onClick={() => setViewingVersion(null)}>Back to History</button>
@@ -3361,6 +3740,45 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                     <span className="tc-toggle-knob" />
                   </button>
                 </label>
+                {[
+                  ['scheduleEmails', 'Email staff their schedule', 'When a week is posted, each person on it gets an email with only their own shifts. Re-posting an edited week emails only the people whose shifts changed. Untick "Schedule emails" on an employee to leave them out.'],
+                  ['scheduleAutoPost', 'Post automatically on Sunday at 11:59 PM', 'Next week\'s schedule is posted (and emailed) automatically at Sunday 11:59 PM for any department that hasn\'t posted it yet. Managers can still post earlier.'],
+                  ['scheduleReminder', 'Remind managers on Saturday', 'From Saturday 10 AM, managers get one email if next week\'s schedule isn\'t posted yet.'],
+                  ['scheduleEmailManagers', 'Email managers the full schedule', 'Department managers get the whole week (everyone\'s shifts) when it is posted or changed.'],
+                ].map(([key, title, help]) => (
+                  <label key={key} className="tc-setting-row">
+                    <div className="tc-setting-info">
+                      <strong>{title}</strong>
+                      <span>{help}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`tc-toggle ${config.tcSettings?.[key] !== false ? 'on' : ''}`}
+                      onClick={() => {
+                        const next = { ...config, tcSettings: { ...(config.tcSettings || {}), [key]: config.tcSettings?.[key] === false } }
+                        if (onSaveConfig) onSaveConfig(next)
+                      }}
+                    >
+                      <span className="tc-toggle-knob" />
+                    </button>
+                  </label>
+                ))}
+                <label className="tc-setting-row">
+                  <div className="tc-setting-info">
+                    <strong>Open Shifts emails: only people who are available</strong>
+                    <span>When a shift is posted to Open Shifts, skip emailing anyone whose availability (Schedule → My availability) says they can't work those hours. People who haven't set availability still get the email. Anyone can still see and pick up the shift in the portal.</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`tc-toggle ${config.tcSettings?.openShiftAvailableOnly !== false ? 'on' : ''}`}
+                    onClick={() => {
+                      const next = { ...config, tcSettings: { ...(config.tcSettings || {}), openShiftAvailableOnly: config.tcSettings?.openShiftAvailableOnly === false } }
+                      if (onSaveConfig) onSaveConfig(next)
+                    }}
+                  >
+                    <span className="tc-toggle-knob" />
+                  </button>
+                </label>
                 {/* Step 4: the one overtime rule + Open Shifts short-notice window
                     (config.tcSettings, also read by staff-api openShiftPolicy()). */}
                 <form
@@ -3393,7 +3811,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
 
           <div className="tc-tabs">
             {tabs.map(tab => (
-              <button key={tab.id} className={active === tab.id ? 'active' : ''} onClick={() => setActive(tab.id)}>
+              <button key={tab.id} className={active === tab.id ? 'active' : ''} onClick={() => (tab.id === active ? undefined : active === 'employees' ? leaveEmployeeEditor(() => setActive(tab.id)) : active === 'schedule' ? leaveShiftEditor(() => setActive(tab.id)) : setActive(tab.id))}>
                 {tab.label}
               </button>
             ))}
@@ -3439,254 +3857,256 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
         </section>
       )}
 
-      {active === 'employees' && canManage && (
-        <section className="timeclock-card">
-          <div className="timeclock-card-head">
-            <div>
-              <div className="sec-label">Employee Management</div>
-              <h3>{editingEmployeeId ? 'Edit Employee' : 'Add New Employee'}</h3>
+      {active === 'employees' && canManage && (() => {
+        // Employees editor, Markt POS style (2026-12-08): list on the left, editor on the right,
+        // Copy / New / Remove / Cancel / Save bar, warning before leaving with unsaved changes.
+        // Layout only — saving, deleting, SSN and preview use the same functions as before.
+        const editingEmp = editingEmployeeId ? employees.find(e => e.id === editingEmployeeId) : null
+        const editingMismatch = editingEmp ? employeeDeptMismatch(editingEmp) : null
+        const rateShown = !editingEmployeeId || !!revealedRates[editingEmployeeId]
+        const onFileLast4 = editingEmp?.ssnLast4 || ''
+        const deptWorkAreas = (config.departments || []).find(d => d.id === employeeForm.departmentId)?.workAreas || []
+        return (
+        <section className="timeclock-card tc-emp-editor">
+          <div className="tc-emp-bar">
+            <div className="tc-emp-bar-title">
+              <strong>Employees</strong>
+              <span>{visibleEmployees.length} of {employeesInScope.length}</span>
+              {empDirty && <em className="tc-emp-dirty">Unsaved changes</em>}
             </div>
-            <div style={{display:'flex',gap:8}}>
-              <button className="btn-primary-sm" onClick={() => downloadEmployeeCsv(employeesInScope, config, empCols)}>Export CSV</button>
-              <button className="btn-primary-sm" onClick={() => downloadEmployeePdf(employeesInScope, config, empCols)}>Export PDF</button>
+            <div className="tc-emp-bar-actions">
+              <button type="button" className="tc-emp-act" disabled={!editingEmployeeId} onClick={() => leaveEmployeeEditor(copyEmployee)} title="Start a new employee with this one's department, rate, payment and access">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>Copy
+              </button>
+              <button type="button" className="tc-emp-act" onClick={() => leaveEmployeeEditor(() => { resetEmployeeForm(); setEmployeeNotice('') })}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New
+              </button>
+              <button type="button" className="tc-emp-act" disabled={!editingEmployeeId} onClick={() => deleteEmployee(editingEmployeeId)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>Remove
+              </button>
+              <button type="button" className="tc-emp-act" disabled={!empDirty} onClick={cancelEmployeeChanges}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>Cancel
+              </button>
+              <button type="submit" form="tc-emp-form" className={`tc-emp-act is-save${empDirty ? ' has-changes' : ''}`} disabled={!empDirty}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8M7 21v-7h10v7"/></svg>Save
+              </button>
+              <span className="tc-emp-bar-sep" aria-hidden="true" />
+              <button type="button" className="tc-emp-act" onClick={() => downloadEmployeeCsv(employeesInScope, config, empCols)}>Export CSV</button>
+              <button type="button" className="tc-emp-act" onClick={() => downloadEmployeePdf(employeesInScope, config, empCols)}>Export PDF</button>
+              <div style={{ position: 'relative' }}>
+                <button className="tc-emp-act" type="button" onClick={() => setEmpColMenu(!empColMenu)} title="Columns in the CSV / PDF export" aria-label="Export columns">⋮</button>
+                {empColMenu && <><div style={{ position: 'fixed', inset: 0, zIndex: 40 }} onClick={() => setEmpColMenu(false)} /><div className="tc-col-menu tc-emp-col-menu">
+                  <div className="tc-col-menu-title">Columns in CSV / PDF</div>
+                  {[['sr','# (row number)'],['name','Name'],['id','ID'],['department','Department'],['rate','Rate'],['paymentMethod','Payment Method'],['ssn','SSN'],['phone','Phone'],['email','Email'],['status','Status'],['actions','Actions']].map(([key, label]) => (
+                    <label key={key} className="tc-col-menu-item">
+                      <input type="checkbox" checked={empCols[key]} onChange={() => setEmpCols(prev => ({...prev, [key]: !prev[key]}))} />
+                      {label}
+                    </label>
+                  ))}
+                </div></>}
+              </div>
             </div>
           </div>
-          {employeeNotice && <div className="timeclock-notice">{employeeNotice}</div>}
-          <form className="tc-admin-form" onSubmit={saveEmployeeForm}>
-            <label>Full Name<input value={employeeForm.name} onChange={e => setEmployeeForm({ ...employeeForm, name: e.target.value })} /></label>
-            <label>Employee ID<input value={employeeForm.employeeId} onChange={e => setEmployeeForm({ ...employeeForm, employeeId: e.target.value.replace(/\D/g, '').slice(0, 8) })} /></label>
-            <label>Hourly Rate ($)<input type="number" min="0" step="0.01" value={employeeForm.hourlyRate} onChange={e => setEmployeeForm({ ...employeeForm, hourlyRate: e.target.value })} /></label>
-            <label>Department<select value={employeeForm.departmentId} onChange={e => setEmployeeForm({ ...employeeForm, departmentId: e.target.value, workArea: '' })}>
-              {!deptRestricted && <option value="">Department</option>}
-              {(config.departments || []).filter(d => !deptRestricted || d.id === myDeptId).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select></label>
-            {(() => {
-              const deptWorkAreas = (config.departments || []).find(d => d.id === employeeForm.departmentId)?.workAreas || []
-              return deptWorkAreas.length > 0 ? (
-                <label>Work Area <span className="tc-optional-label">(optional)</span>
-                  <select value={employeeForm.workArea} onChange={e => setEmployeeForm({ ...employeeForm, workArea: e.target.value })}>
-                    <option value="">— No specific work area —</option>
-                    {deptWorkAreas.map(area => <option key={area} value={area}>{area}</option>)}
-                  </select>
-                </label>
-              ) : (
-                <label>Work Area <span className="tc-optional-label">(optional)</span>
-                  <div className="tc-dept-readonly">
-                    {employeeForm.departmentId ? 'No work areas configured for this department' : 'Select a department first'}
-                  </div>
-                </label>
-              )
-            })()}
-            <label>Phone <span className="tc-optional-label">(optional)</span><input type="tel" value={employeeForm.phone} onChange={e => setEmployeeForm({ ...employeeForm, phone: e.target.value })} placeholder="e.g. 407-555-0123" /></label>
-            <label>Email <span className="tc-optional-label">(optional)</span><input type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" /></label>
-            <label>Payment Method<select value={employeeForm.paymentMethod} onChange={e => setEmployeeForm({ ...employeeForm, paymentMethod: e.target.value })}>
-              <option value="">Select...</option>
-              {(config.paymentMethods || ['Direct Deposit', 'Check', 'Cash', 'Zelle']).map(m => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select></label>
-            {/* Clock-number sign-in on front end devices (/staff/front). Blank = not allowed. */}
-            <label>Front End Access Level<select value={employeeForm.frontEndRoleId} onChange={e => setEmployeeForm({ ...employeeForm, frontEndRoleId: e.target.value })}>
-              <option value="">No front end access</option>
-              {(config.frontEndRoles || []).map(r => (
-                <option key={r.id} value={r.id}>{r.name}</option>
-              ))}
-            </select></label>
-            {(() => {
-              const onFileLast4 = editingEmployeeId ? (employees.find(e => e.id === editingEmployeeId)?.ssnLast4 || '') : ''
-              return (
-                <label>Social Security # <span className="tc-optional-label">(optional)</span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    inputMode="numeric"
-                    value={employeeForm.ssn}
-                    disabled={employeeForm.ssnClear}
-                    onChange={e => setEmployeeForm({ ...employeeForm, ssn: formatSsnInput(e.target.value) })}
-                    placeholder={employeeForm.ssnClear ? 'Will be removed on save' : onFileLast4 ? `On file: •••-••-${onFileLast4} — type to replace` : '123-45-6789'}
-                  />
-                  {onFileLast4 && (
-                    <span className="tc-optional-label" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                      <input type="checkbox" checked={employeeForm.ssnClear} onChange={e => setEmployeeForm({ ...employeeForm, ssnClear: e.target.checked, ssn: '' })} />
-                      Remove SSN on file
-                    </span>
-                  )}
-                </label>
-              )
-            })()}
-            <div className="tc-form-actions tc-form-actions-row">
-              <label className="tc-active-check">
-                <input type="checkbox" checked={employeeForm.active !== false} onChange={e => setEmployeeForm({ ...employeeForm, active: e.target.checked })} />
-                Active
-              </label>
-              <button className="btn-primary-sm" type="submit">{editingEmployeeId ? 'Update Employee' : 'Add Employee'}</button>
-              {editingEmployeeId && <button className="settings-secondary-btn" type="button" onClick={() => resetEmployeeForm()}>Cancel</button>}
-            </div>
-          </form>
-          {editingEmployeeId && hasBackend && session?.token && employees.some(e => e.id === editingEmployeeId) && (
-            <>
-              {canSendEmployeeForms && (
-                <EmployeeFormPackets
-                  token={session.token}
-                  employeeRowId={editingEmployeeId}
-                  employeeName={employeeForm.name}
-                  employeeEmail={employees.find(e => e.id === editingEmployeeId)?.email || ''}
-                />
-              )}
-              {canEmployeeDocs && <EmployeeDocuments token={session.token} employeeRowId={editingEmployeeId} employeeName={employeeForm.name} />}
-              {canStaffLogins && (
-                <StaffPortalLogin
-                  token={session.token}
-                  employeeRowId={editingEmployeeId}
-                  linkKey={(() => { const saved = employees.find(e => e.id === editingEmployeeId); return `${clockEmployeeId(saved)}|${saved?.portalLink || ''}` })()}
-                />
-              )}
-            </>
-          )}
+          {employeeNotice && <div className="timeclock-notice tc-emp-notice">{employeeNotice}</div>}
 
-          <div className="tc-emp-search-wrap">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input
-              className="tc-emp-search"
-              placeholder="Search by name or ID..."
-              value={empSearch}
-              onChange={e => setEmpSearch(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  setEmpSearchActive(empSearch)
-                  setEmpDeptActive(empDeptSearch)
-                }
-              }}
-            />
-            {!deptRestricted && <div className="tc-emp-dept-search">
-              <span>Department</span>
-              <select
-                value={empDeptSearch}
-                onChange={e => setEmpDeptSearch(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    setEmpSearchActive(empSearch)
-                    setEmpDeptActive(empDeptSearch)
-                  }
-                }}
-              >
-                <option value="all">All departments</option>
-                {(config.departments || []).map(department => (
-                  <option key={department.id} value={department.id}>{department.name || department.id}</option>
-                ))}
-              </select>
-            </div>}
-            <button type="button" className="tc-search-btn" onClick={() => {
-              setEmpSearchActive(empSearch)
-              setEmpDeptActive(empDeptSearch)
-            }}>Search</button>
-            {(empSearchActive || empDeptActive !== 'all') && (
-              <button type="button" className="tc-search-btn" style={{background:'#6b7280'}} onClick={() => {
-                setEmpSearch('')
-                setEmpSearchActive('')
-                setEmpDeptSearch('all')
-                setEmpDeptActive('all')
-              }}>Clear</button>
-            )}
-            <div style={{position:'relative',marginLeft:'auto'}}>
-              <button className="tc-col-menu-btn" type="button" onClick={() => setEmpColMenu(!empColMenu)} title="Columns">⋮</button>
-              {empColMenu && <><div style={{position:'fixed',inset:0,zIndex:40}} onClick={() => setEmpColMenu(false)} /><div className="tc-col-menu">
-                <div className="tc-col-menu-title">Columns</div>
-                {[['sr','# (row number)'],['name','Name'],['id','ID'],['department','Department'],['rate','Rate'],['paymentMethod','Payment Method'],['ssn','SSN'],['phone','Phone'],['email','Email'],['status','Status'],['actions','Actions']].map(([key, label]) => (
-                  <label key={key} className="tc-col-menu-item">
-                    <input type="checkbox" checked={empCols[key]} onChange={() => setEmpCols(prev => ({...prev, [key]: !prev[key]}))} />
-                    {label}
+          <div className="tc-emp-layout">
+            <aside className="tc-emp-list-pane">
+              <div className="tc-emp-list-tools">
+                <label className="vfield has-input">
+                  <span className="vfield-label">Search</span>
+                  <input className="form-input" placeholder="Name or ID" value={empSearch} onChange={e => { setEmpSearch(e.target.value); setEmpSearchActive(e.target.value) }} />
+                  {empSearch && <button type="button" className="tc-emp-clear" aria-label="Clear search" onClick={() => { setEmpSearch(''); setEmpSearchActive('') }}>✕</button>}
+                </label>
+                {!deptRestricted && (
+                  <label className="vfield has-input">
+                    <span className="vfield-label">Department</span>
+                    <select className="form-select" value={empDeptSearch} onChange={e => { setEmpDeptSearch(e.target.value); setEmpDeptActive(e.target.value) }}>
+                      <option value="all">All departments</option>
+                      {(config.departments || []).map(department => (
+                        <option key={department.id} value={department.id}>{department.name || department.id}</option>
+                      ))}
+                    </select>
                   </label>
-                ))}
-              </div></>}
-            </div>
-          </div>
-
-          <div className="tc-table-wrap" ref={empTableRef}>
-            <table className="tc-table tc-emp-table">
-              <thead><tr>
-                {empCols.sr && <th style={{ width: 52 }}>#</th>}
-                {empCols.name && <th>Name</th>}
-                {empCols.id && <th>ID</th>}
-                {empCols.department && <th>Department</th>}
-                {empCols.rate && <th>Rate</th>}
-                {empCols.paymentMethod && <th>Payment</th>}
-                {empCols.ssn && <th>SSN</th>}
-                {empCols.phone && <th>Phone</th>}
-                {empCols.email && <th>Email</th>}
-                {empCols.status && <th>Status</th>}
-                {empCols.actions && <th>Actions</th>}
-              </tr></thead>
-              <tbody>
-                {visibleEmployees.map((employee, rowIdx) => {
+                )}
+              </div>
+              <div className="tc-emp-list-head"><span>Name</span><span>ID</span></div>
+              <div className="tc-emp-list" ref={empTableRef} role="listbox" aria-label="Employees">
+                {visibleEmployees.length === 0 && <div className="tc-emp-list-empty">No employees match.</div>}
+                {visibleEmployees.map(employee => {
                   const dept = (config.departments || []).find(d => d.id === employee.departmentId)
-                  const tcName = employeeName(employee).toLowerCase()
-                  const mainEmp = (config.employees || []).find(me =>
-                    (me.displayName || `${me.firstName || ''} ${me.lastName || ''}`.trim()).toLowerCase() === tcName
-                  )
-                  const mainDept = mainEmp ? (config.departments || []).find(d => d.id === mainEmp.departmentId) : null
-                  const hasMismatch = mainEmp && mainEmp.departmentId && mainEmp.departmentId !== employee.departmentId
+                  const mismatch = employeeDeptMismatch(employee)
+                  const selected = editingEmployeeId === employee.id
                   return (
-                  <tr key={employee.id}
-                    className={['tc-emp-row', hasMismatch ? 'needs-fix' : '', previewEmpId === employee.id ? 'is-previewed' : ''].filter(Boolean).join(' ')}
-                    aria-selected={previewEmpId === employee.id}
-                    title="Click to preview"
-                    onClick={e => {
-                      // Buttons/links inside the row (Edit, Delete, Fix, Show…) keep their own job.
-                      if (e.target.closest('button, a, input, select, label')) return
-                      setPreviewEmpId(previewEmpId === employee.id ? null : employee.id)
-                    }}>
-                    {empCols.sr && <td data-label="#"><span className="acct-sn">{rowIdx + 1}</span></td>}
-                    {empCols.name && <td data-label="Name">{employeeName(employee)}</td>}
-                    {empCols.id && <td data-label="ID">{clockEmployeeId(employee)}</td>}
-                    {empCols.department && <td data-label="Department">
-                      {dept ? <span className="tc-dept-tag" style={{ background: dept.color + '22', color: dept.color, border: `1px solid ${dept.color}44` }}>{dept.name}</span> : <span style={{ color: 'var(--text3)' }}>—</span>}
-                      {hasMismatch && (
-                        <div className="tc-dept-mismatch">
-                          ⚠ Main Employees says <strong>{mainDept?.name || mainEmp.departmentId}</strong>
-                          <button type="button" className="tc-dept-fix-btn" onClick={() => {
-                            const updated = employees.map(emp => emp.id === employee.id ? { ...emp, departmentId: mainEmp.departmentId } : emp)
-                            saveEmployees(updated)
-                          }}>Fix</button>
-                        </div>
-                      )}
-                    </td>}
-                    {empCols.rate && <td data-label="Rate">
-                      <button type="button" className="settings-secondary-btn" aria-label={`${revealedRates[employee.id] ? 'Hide' : 'Show'} hourly rate for ${employeeName(employee)}`} aria-pressed={!!revealedRates[employee.id]} onClick={() => setRevealedRates(prev => ({ ...prev, [employee.id]: !prev[employee.id] }))}>
-                        {revealedRates[employee.id] ? money(employee.hourlyRate || employee.rate) : (
-                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: 'block' }}>
-                            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </td>}
-                    {empCols.paymentMethod && <td data-label="Payment">{employee.paymentMethod || '-'}</td>}
-                    {empCols.ssn && <td data-label="SSN" style={{ whiteSpace: 'nowrap' }}>
-                      {employee.ssnLast4 ? (
-                        <>
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{revealedSsn[employee.id] || `•••-••-${employee.ssnLast4}`}</span>
-                          {canViewSsn && API_BASE && (
-                            <button type="button" className="settings-secondary-btn" style={{ marginLeft: 6, padding: "2px 8px", fontSize: 12 }} onClick={() => toggleSsnReveal(employee)}>
-                              {revealedSsn[employee.id] ? 'Hide' : 'Show'}
-                            </button>
-                          )}
-                        </>
-                      ) : '-'}
-                    </td>}
-                    {empCols.phone && <td data-label="Phone">{employee.phone || '-'}</td>}
-                    {empCols.email && <td data-label="Email">{employee.email || '-'}</td>}
-                    {empCols.status && <td data-label="Status"><span className={`tc-pill ${employee.active === false ? 'bad' : 'ok'}`}>{employee.active === false ? 'Inactive' : 'Active'}</span></td>}
-                    {empCols.actions && <td className="tc-actions-mini" data-label="Actions">
-                      <button className="settings-secondary-btn" type="button" onClick={() => editEmployee(employee)}>Edit</button>
-                      <button className="settings-danger-btn" type="button" onClick={() => deleteEmployee(employee.id)}>Delete</button>
-                    </td>}
-                  </tr>
+                    <button key={employee.id} type="button" role="option" aria-selected={selected}
+                      className={`tc-emp-list-row${selected ? ' is-selected' : ''}${employee.active === false ? ' is-inactive' : ''}`}
+                      onClick={() => {
+                        if (selected) return
+                        leaveEmployeeEditor(() => {
+                          editEmployee(employee)
+                          // Phones/tablets: the editor sits under the list, so bring it into view.
+                          if (window.innerWidth <= 960) setTimeout(() => document.querySelector('.tc-emp-editor-pane')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0)
+                        })
+                      }}>
+                      <span className="tc-emp-list-main">
+                        <span className="tc-emp-list-name">{employeeName(employee)}{mismatch && <span className="tc-emp-warn" title={`Main Employees says ${mismatch.mainDeptName}`}>⚠</span>}</span>
+                        <span className="tc-emp-list-sub">
+                          {dept ? <span className="tc-dept-tag" style={{ background: dept.color + '22', color: dept.color, border: `1px solid ${dept.color}44` }}>{dept.name}</span> : <span>No department</span>}
+                          {employee.active === false && <span className="tc-pill bad">Inactive</span>}
+                        </span>
+                      </span>
+                      <span className="tc-emp-list-id">{clockEmployeeId(employee)}</span>
+                    </button>
                   )
                 })}
-              </tbody>
-            </table>
+              </div>
+            </aside>
+
+            <div className="tc-emp-editor-pane">
+              <div className="tc-emp-editor-head">
+                <div>
+                  <div className="sec-label">Employee Editor</div>
+                  <h3>{editingEmployeeId ? (employeeForm.name.trim() || 'Employee') : 'New Employee'}</h3>
+                </div>
+                {editingEmp && (
+                  <button type="button" className="settings-secondary-btn" onClick={() => setPreviewEmpId(editingEmp.id)} title="Profile card, email this employee, send forms">Preview / Email</button>
+                )}
+              </div>
+
+              {editingMismatch && (
+                <div className="tc-dept-mismatch tc-emp-mismatch">
+                  ⚠ Main Employees says <strong>{editingMismatch.mainDeptName}</strong>
+                  <button type="button" className="tc-dept-fix-btn" onClick={() => fixEmployeeDept(editingEmp, editingMismatch.mainDeptId)}>Fix</button>
+                </div>
+              )}
+
+              <form id="tc-emp-form" className="tc-emp-form" onSubmit={saveEmployeeForm} autoComplete="off">
+                <div className="vfield-grid">
+                  <EmpField label="Full Name *" wide>
+                    <input className="form-input" value={employeeForm.name} onChange={e => setEmployeeForm({ ...employeeForm, name: e.target.value })} />
+                  </EmpField>
+                  <EmpField label="Employee ID *">
+                    <input className="form-input" inputMode="numeric" value={employeeForm.employeeId} onChange={e => setEmployeeForm({ ...employeeForm, employeeId: e.target.value.replace(/\D/g, '').slice(0, 8) })} />
+                  </EmpField>
+                  <EmpField label="Hourly Rate ($)">
+                    {rateShown ? (
+                      <input className="form-input" type="number" min="0" step="0.01" value={employeeForm.hourlyRate} onChange={e => setEmployeeForm({ ...employeeForm, hourlyRate: e.target.value })} />
+                    ) : (
+                      <span className="tc-emp-masked">••••</span>
+                    )}
+                    {editingEmployeeId && (
+                      <button type="button" className="tc-emp-eye" aria-pressed={rateShown} aria-label={`${rateShown ? 'Hide' : 'Show'} hourly rate`}
+                        onClick={e => { e.preventDefault(); setRevealedRates(prev => ({ ...prev, [editingEmployeeId]: !prev[editingEmployeeId] })) }}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />{rateShown && <path d="M3 3l18 18" />}</svg>
+                      </button>
+                    )}
+                  </EmpField>
+                  <EmpField label="Department *">
+                    <select className="form-select" value={employeeForm.departmentId} onChange={e => setEmployeeForm({ ...employeeForm, departmentId: e.target.value, workArea: '' })}>
+                      {!deptRestricted && <option value="">Department</option>}
+                      {(config.departments || []).filter(d => !deptRestricted || d.id === myDeptId).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </select>
+                  </EmpField>
+                  <EmpField label="Work Area (optional)">
+                    {deptWorkAreas.length > 0 ? (
+                      <select className="form-select" value={employeeForm.workArea} onChange={e => setEmployeeForm({ ...employeeForm, workArea: e.target.value })}>
+                        <option value="">— No specific work area —</option>
+                        {deptWorkAreas.map(area => <option key={area} value={area}>{area}</option>)}
+                      </select>
+                    ) : (
+                      <span className="tc-emp-readonly">{employeeForm.departmentId ? 'No work areas for this department' : 'Select a department first'}</span>
+                    )}
+                  </EmpField>
+                  <EmpField label="Phone (optional)">
+                    <input className="form-input" type="tel" value={employeeForm.phone} onChange={e => setEmployeeForm({ ...employeeForm, phone: e.target.value })} placeholder="e.g. 407-555-0123" />
+                  </EmpField>
+                  <EmpField label="Email (optional)">
+                    <input className="form-input" type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" />
+                  </EmpField>
+                  <EmpField label="Payment Method">
+                    <select className="form-select" value={employeeForm.paymentMethod} onChange={e => setEmployeeForm({ ...employeeForm, paymentMethod: e.target.value })}>
+                      <option value="">Select...</option>
+                      {(config.paymentMethods || ['Direct Deposit', 'Check', 'Cash', 'Zelle']).map(m => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </EmpField>
+                  {/* Clock-number sign-in on front end devices (/staff/front). Blank = not allowed. */}
+                  <EmpField label="Front End Access Level">
+                    <select className="form-select" value={employeeForm.frontEndRoleId} onChange={e => setEmployeeForm({ ...employeeForm, frontEndRoleId: e.target.value })}>
+                      <option value="">No front end access</option>
+                      {(config.frontEndRoles || []).map(r => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                  </EmpField>
+                  <EmpField label="Social Security # (optional)" wide>
+                    <input
+                      className="form-input"
+                      type="password"
+                      autoComplete="off"
+                      inputMode="numeric"
+                      value={employeeForm.ssn}
+                      disabled={employeeForm.ssnClear}
+                      onChange={e => setEmployeeForm({ ...employeeForm, ssn: formatSsnInput(e.target.value) })}
+                      placeholder={employeeForm.ssnClear ? 'Will be removed on save' : onFileLast4 ? `On file: •••-••-${onFileLast4} — type to replace` : '123-45-6789'}
+                    />
+                    {onFileLast4 && canViewSsn && API_BASE && (
+                      <button type="button" className="tc-emp-mini-btn" onClick={e => { e.preventDefault(); toggleSsnReveal(editingEmp) }}>
+                        {revealedSsn[editingEmp.id] ? 'Hide' : 'Show'}
+                      </button>
+                    )}
+                  </EmpField>
+                  {onFileLast4 && (
+                    <div className="tc-emp-ssn-extra vfield-wide">
+                      {revealedSsn[editingEmp.id] && <span className="tc-emp-ssn-shown">On file: <strong>{revealedSsn[editingEmp.id]}</strong></span>}
+                      <label className="tc-emp-check">
+                        <input type="checkbox" checked={employeeForm.ssnClear} onChange={e => setEmployeeForm({ ...employeeForm, ssnClear: e.target.checked, ssn: '' })} />
+                        Remove SSN on file
+                      </label>
+                    </div>
+                  )}
+                  <div className="vfield tc-emp-checkfield" title="Weekly schedule emails, schedule changes and Open Shifts emails">
+                    <span className="vfield-label">Schedule emails</span>
+                    <label className="tc-emp-check">
+                      <input type="checkbox" checked={!employeeForm.emailOptOut} onChange={e => setEmployeeForm({ ...employeeForm, emailOptOut: !e.target.checked })} />
+                      Email their schedule{employeeForm.emailOptOut && <em className="tc-email-optin-off">off</em>}
+                    </label>
+                  </div>
+                  <div className="vfield tc-emp-checkfield">
+                    <span className="vfield-label">Status</span>
+                    <label className="tc-emp-check">
+                      <input type="checkbox" checked={employeeForm.active !== false} onChange={e => setEmployeeForm({ ...employeeForm, active: e.target.checked })} />
+                      Active
+                    </label>
+                  </div>
+                </div>
+                {/* Enter in any box saves, same as the Save button in the bar. */}
+                <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+              </form>
+
+              {editingEmployeeId && hasBackend && session?.token && editingEmp && (
+                <div className="tc-emp-extras">
+                  {canSendEmployeeForms && (
+                    <EmployeeFormPackets
+                      token={session.token}
+                      employeeRowId={editingEmployeeId}
+                      employeeName={employeeForm.name}
+                      employeeEmail={editingEmp.email || ''}
+                    />
+                  )}
+                  {canEmployeeDocs && <EmployeeDocuments token={session.token} employeeRowId={editingEmployeeId} employeeName={employeeForm.name} />}
+                  {canStaffLogins && (
+                    <StaffPortalLogin
+                      token={session.token}
+                      employeeRowId={editingEmployeeId}
+                      linkKey={`${clockEmployeeId(editingEmp)}|${editingEmp.portalLink || ''}`}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
           {previewEmployee && (
             <EmployeePreviewDrawer
               employee={previewEmployee}
@@ -3700,9 +4120,9 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
               onNext={() => setPreviewEmpId(visibleEmployees[previewIndex + 1]?.id || null)}
               onClose={() => setPreviewEmpId(null)}
               onEdit={() => {
-                editEmployee(previewEmployee)
+                const target = previewEmployee
                 setPreviewEmpId(null)
-                setTimeout(() => document.querySelector('.tc-admin-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0)
+                if (target.id !== editingEmployeeId) leaveEmployeeEditor(() => editEmployee(target))
               }}
               canEmail={canEmailEmployees && !!API_BASE}
               canSendForms={canSendEmployeeForms && !!API_BASE}
@@ -3711,88 +4131,48 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             />
           )}
         </section>
-      )}
+        )
+      })()}
 
-      {active === 'schedule' && canManage && (
-        <section className="timeclock-card">
-          <div className="timeclock-card-head">
-            <div>
-              <div className="sec-label">Manager Schedule</div>
-              <h3>{editingScheduleId ? 'Edit Shift' : 'Add Shift'}</h3>
-              <p>Create shifts and record manager notes like called out, sick, covered, or excused.</p>
+      {active === 'schedule' && canManage && (() => {
+        // Schedule, Markt POS style (2026-12-08): action bar, week grid on the left, shift editor
+        // on the right (replaces the Add Shift form above the grid and the cell pop-up).
+        // Layout only — saving, posting, copying and deleting use the same functions as before.
+        const scheduleLocked = isSelectedWeekPosted && !showResumingDraftBanner
+        const editorEmp = employeeMap.get(scheduleForm.employeeId)
+        const editorDate = scheduleForm.date ? new Date(`${scheduleForm.date}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : ''
+        const editorTitle = editingScheduleId
+          ? `${editorEmp ? employeeName(editorEmp) : 'Shift'} · ${editorDate}`
+          : shiftCell ? `New shift · ${shiftCell.employeeName}` : 'New shift'
+        return (
+        <section className="timeclock-card tc-sched-editor">
+          <div className="tc-emp-bar">
+            <div className="tc-emp-bar-title">
+              <strong>Schedule</strong>
+              <span>{postedDepartmentName} · {formatWeekRangeLabel(scheduleWeekStart)}</span>
+              {shiftDirty && <em className="tc-emp-dirty">Unsaved changes</em>}
             </div>
-          </div>
-          {scheduleNotice && <div className="timeclock-notice">{scheduleNotice}</div>}
-          <div className="tc-week-nav">
-            <button type="button" className="tc-week-nav-btn" onClick={() => setScheduleWeekStart(addDaysISO(scheduleWeekStart, -7))} aria-label="Previous week">‹ Prev Week</button>
-            <div className="tc-week-nav-range">
-              <strong>{formatWeekRangeLabel(scheduleWeekStart)}</strong>
-              <span>MONDAY – SUNDAY</span>
-            </div>
-            <button type="button" className="tc-week-nav-btn" onClick={() => setScheduleWeekStart(addDaysISO(scheduleWeekStart, 7))} aria-label="Next week">Next Week ›</button>
-            <input
-              type="date"
-              className="tc-week-nav-picker"
-              value={scheduleWeekStart}
-              onChange={e => e.target.value && setScheduleWeekStart(e.target.value)}
-              title="Pick any date — it will snap to that week's Monday"
-            />
-          </div>
-          <div className="tc-posted-controls">
-            <label>
-              Department
-              {scheduleDeptLocked ? (
-                <div className="tc-dept-readonly">
-                  {(config.departments || []).find(d => d.id === myDeptId)?.name || 'Your Department'}
-                </div>
-              ) : (
-                <select value={postedScheduleDepartment} onChange={e => setPostedScheduleDepartment(e.target.value)}>
-                  <option value="all">All departments</option>
-                  {(config.departments || []).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-                </select>
-              )}
-            </label>
-
-            {effectiveScheduleDept !== 'all' && (
-              isSelectedWeekPosted ? (
-                <span className="tc-status-badge posted">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                  <span>
-                    ✓ POSTED{isVersionedPosted ? ` — Version ${currentVersionData.versionNumber}` : ''}
-                    {(postedAtLabel || postedByName) && (
-                      <small>
-                        Posted {postedAtLabel}{postedByName ? ` by ${postedByName}` : ''}
-                      </small>
-                    )}
-                  </span>
-                </span>
-              ) : (
-                <span className="tc-status-badge draft">
-                  {showResumingDraftBanner ? 'DRAFT — CHANGES IN PROGRESS' : 'DRAFT'}
-                </span>
-              )
-            )}
-
-            <div className="tc-schedule-actions">
-              <button className="tc-pdf-btn" type="button" onClick={() => downloadSchedulePdf(scheduleEmployeeGroups, scheduleWeekDays, scheduleCellMap, postedDepartmentName, scheduleWeekStart, addDaysISO(scheduleWeekStart, 6), { isPosted: isSelectedWeekPosted, postedAtLabel, versionNumber: currentVersionData?.versionNumber, scheduleNotes: effectiveScheduleDept === 'all' ? '' : scheduleWeekNotes })}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                Download PDF
-              </button>
-
+            <div className="tc-emp-bar-actions">
+              {!scheduleLocked && <>
+                <button type="button" className="tc-emp-act" onClick={() => leaveShiftEditor(() => { resetScheduleForm(); setScheduleNotice(''); setShiftEditorOpen(true) })}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New shift
+                </button>
+                <span className="tc-emp-bar-sep" aria-hidden="true" />
+              </>}
               {isSelectedWeekPosted ? (
                 <>
                   <button
-                    className="tc-pdf-btn"
+                    className="tc-emp-act"
                     type="button"
                     onClick={handleEditPostedScheduleClick}
                     disabled={!canManageEffectiveScheduleDept}
                     title={!canManageEffectiveScheduleDept ? 'You do not have permission to edit this department\'s schedule' : ''}
                   >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     Edit Posted Schedule
                   </button>
                   <div className="tc-more-menu">
-                    <button className="tc-pdf-btn" type="button" onClick={() => setScheduleMoreMenuOpen(o => !o)}>More ▾</button>
+                    <button className="tc-emp-act" type="button" onClick={() => setScheduleMoreMenuOpen(o => !o)}>More ▾</button>
                     {scheduleMoreMenuOpen && (
                       <div className="tc-more-menu-dropdown">
                         <button
@@ -3814,128 +4194,167 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                 </>
               ) : (
                 <>
-                  <button className="tc-pdf-btn" type="button" onClick={handleCopyLastWeekClick} disabled={!canManageEffectiveScheduleDept || copyingLastWeek}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                  <button className="tc-emp-act" type="button" onClick={handleCopyLastWeekClick} disabled={!canManageEffectiveScheduleDept || copyingLastWeek}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                     Copy Previous Week
                   </button>
                   <button
-                    className="tc-pdf-btn tc-post-btn"
+                    className="tc-emp-act is-post"
                     type="button"
                     onClick={handlePostScheduleClick}
                     disabled={postingSchedule || effectiveScheduleDept === 'all' || !canManageEffectiveScheduleDept}
                     title={effectiveScheduleDept === 'all' ? 'Select a specific department to post its schedule' : (!canManageEffectiveScheduleDept ? 'You do not have permission to post this department\'s schedule' : '')}
                   >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                     Post Schedule
                   </button>
                 </>
               )}
+              <button className="tc-emp-act" type="button" onClick={() => downloadSchedulePdf(scheduleEmployeeGroups, scheduleWeekDays, scheduleCellMap, postedDepartmentName, scheduleWeekStart, addDaysISO(scheduleWeekStart, 6), { isPosted: isSelectedWeekPosted, postedAtLabel, versionNumber: currentVersionData?.versionNumber, scheduleNotes: effectiveScheduleDept === 'all' ? '' : scheduleWeekNotes })}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                PDF
+              </button>
             </div>
           </div>
-          <div className="tc-hours-summary">
-            Department Scheduled Hours: <strong>{departmentWeeklyHours.toFixed(1)} hrs</strong>
+          {scheduleNotice && <div className="timeclock-notice tc-emp-notice">{scheduleNotice}</div>}
+
+          <div className="tc-sched-toolbar">
+            <label className="vfield has-input tc-sched-dept">
+              <span className="vfield-label">Department</span>
+              {scheduleDeptLocked && mySchedDepts.length > 1 ? (
+                <select className="form-select" value={effectiveScheduleDept} onChange={e => setPostedScheduleDepartment(e.target.value)} title="Your department and the ones you also manage">
+                  {mySchedDepts.map(id => <option key={id} value={id}>{(config.departments || []).find(d => d.id === id)?.name || id}</option>)}
+                </select>
+              ) : scheduleDeptLocked ? (
+                <span className="tc-emp-readonly tc-sched-dept-name">{(config.departments || []).find(d => d.id === myDeptId)?.name || 'Your Department'}</span>
+              ) : (
+                <select className="form-select" value={postedScheduleDepartment} onChange={e => setPostedScheduleDepartment(e.target.value)}>
+                  <option value="all">All departments</option>
+                  {(config.departments || []).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
+              )}
+            </label>
+            <div className="tc-week-nav tc-sched-week">
+              <button type="button" className="tc-week-nav-btn" onClick={() => setScheduleWeekStart(addDaysISO(scheduleWeekStart, -7))} aria-label="Previous week">‹ Prev</button>
+              <div className="tc-week-nav-range">
+                <strong>{formatWeekRangeLabel(scheduleWeekStart)}</strong>
+                <span>MONDAY – SUNDAY</span>
+              </div>
+              <button type="button" className="tc-week-nav-btn" onClick={() => setScheduleWeekStart(addDaysISO(scheduleWeekStart, 7))} aria-label="Next week">Next ›</button>
+              <input
+                type="date"
+                className="tc-week-nav-picker"
+                value={scheduleWeekStart}
+                onChange={e => e.target.value && setScheduleWeekStart(e.target.value)}
+                title="Pick any date — it will snap to that week's Monday"
+              />
+            </div>
+            {effectiveScheduleDept !== 'all' && (
+              isSelectedWeekPosted ? (
+                <span className="tc-status-badge posted">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  <span>
+                    ✓ POSTED{isVersionedPosted ? ` — Version ${currentVersionData.versionNumber}` : ''}
+                    {(postedAtLabel || postedByName) && (
+                      <small>
+                        Posted {postedAtLabel}{postedByName ? ` by ${postedByName}` : ''}
+                      </small>
+                    )}
+                  </span>
+                </span>
+              ) : (
+                <span className="tc-status-badge draft">
+                  {showResumingDraftBanner ? 'DRAFT — CHANGES IN PROGRESS' : 'DRAFT'}
+                </span>
+              )
+            )}
+            <div className="tc-hours-summary tc-sched-hours">
+              Department Scheduled Hours: <strong>{departmentWeeklyHours.toFixed(1)} hrs</strong>
+            </div>
           </div>
-          {isSelectedWeekPosted && !showResumingDraftBanner ? (
+
+          <div className="tc-sched-layout">
+            <div className="tc-sched-grid-pane">
+          {scheduleLocked && (
             <div className="timeclock-notice tc-posted-locked-notice">
               This schedule has been posted and is locked. Someone not coming in? Click their shift, or "Reassign Shift" below, to give it to someone else. To change shift times, use "Edit Posted Schedule" above.
             </div>
-          ) : (
-          <form className="tc-admin-form tc-schedule-form" onSubmit={saveScheduleForm}>
-            <label>Employee
-              <div style={{position:'relative'}}>
-                <input
-                  className="form-input"
-                  placeholder="Search employee..."
-                  value={scheduleEmpQuery}
-                  onChange={e => { setScheduleEmpQuery(e.target.value); setScheduleEmpOpen(true) }}
-                  onFocus={() => { setScheduleEmpQuery(''); setScheduleEmpOpen(true) }}
-                  onBlur={() => setTimeout(() => { setScheduleEmpOpen(false); if (scheduleForm.employeeId) { const emp = employeeMap.get(scheduleForm.employeeId); setScheduleEmpQuery(emp ? `${employeeName(emp)} (${clockEmployeeId(emp)})` : '') } else { setScheduleEmpQuery('') } }, 150)}
-                />
-                {scheduleEmpOpen && (() => {
-                  const q = scheduleEmpQuery.toLowerCase()
-                  const filtered = activeEmployees
-                    .filter(emp => scheduleManageAll || (scheduleManageOwn && emp.departmentId === myDeptId))
-                    .filter(emp => !q || employeeName(emp).toLowerCase().includes(q) || clockEmployeeId(emp).includes(q))
-                  return filtered.length > 0 && (
-                    <div className="tc-emp-dropdown">
-                      {filtered.map(emp => (
-                        <div key={emp.id} className="tc-emp-dropdown-item" onMouseDown={e => e.preventDefault()} onClick={() => {
-                          const empId = clockEmployeeId(emp)
-                          const tcName = employeeName(emp).toLowerCase()
-                          const mainEmp = (config.employees || []).find(me =>
-                            (me.displayName || `${me.firstName || ''} ${me.lastName || ''}`.trim()).toLowerCase() === tcName
-                          )
-                          const deptId = mainEmp?.departmentId || emp.departmentId || scheduleForm.departmentId
-                          // Prefill the employee's home work area only if it's actually
-                          // configured for the target department — otherwise leave blank.
-                          // The Time Clock employee record's own work area takes priority
-                          // over the cross-referenced Main Employees one, since it's the
-                          // more directly relevant/authoritative source for scheduling.
-                          const deptWorkAreas = (config.departments || []).find(d => d.id === deptId)?.workAreas || []
-                          const homeWorkArea = emp.workArea || mainEmp?.workArea
-                          const prefillWorkArea = homeWorkArea && deptWorkAreas.includes(homeWorkArea) ? homeWorkArea : ''
-                          setScheduleForm({ ...scheduleForm, employeeId: empId, departmentId: deptId, workArea: prefillWorkArea })
-                          setScheduleEmpQuery(`${employeeName(emp)} (${empId})`)
-                          setScheduleEmpOpen(false)
-                        }}>
-                          {employeeName(emp)} <span style={{color:'var(--text3)',fontSize:13}}>({clockEmployeeId(emp)})</span>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })()}
-              </div>
-            </label>
-            <label>Department
-              <div className="tc-dept-readonly">
-                {scheduleForm.departmentId
-                  ? (config.departments || []).find(d => d.id === scheduleForm.departmentId)?.name || scheduleForm.departmentId
-                  : <span className="tc-dept-readonly-empty">Select an employee first</span>}
-              </div>
-            </label>
-            <label>Work Area <span className="tc-optional-label">(optional)</span>
-              {(() => {
-                const deptWorkAreas = (config.departments || []).find(d => d.id === scheduleForm.departmentId)?.workAreas || []
-                return deptWorkAreas.length > 0 ? (
-                  <select value={scheduleForm.workArea} onChange={e => setScheduleForm({ ...scheduleForm, workArea: e.target.value })}>
-                    <option value="">— No specific work area —</option>
-                    {deptWorkAreas.map(area => <option key={area} value={area}>{area}</option>)}
-                  </select>
-                ) : (
-                  <div className="tc-dept-readonly">
-                    {scheduleForm.departmentId ? 'No work areas configured for this department' : 'Select an employee first'}
-                  </div>
-                )
-              })()}
-            </label>
-            <label>{editingScheduleId ? 'Date' : 'Week of'}<input type="date" value={scheduleForm.date} onChange={e => changeScheduleDate(e.target.value)} /></label>
-            {(editingScheduleId || shiftRepeat.sameTime || shiftRepeat.days.length <= 1) && <>
-              <label>Start Time<input type="time" value={scheduleForm.startTime} onChange={e => setScheduleForm({ ...scheduleForm, startTime: e.target.value })} /></label>
-              <label>End Time<input type="time" value={scheduleForm.endTime} onChange={e => setScheduleForm({ ...scheduleForm, endTime: e.target.value })} /></label>
-            </>}
-            {editingScheduleId ? <>
-              <label>Status<select value={scheduleForm.status} onChange={e => setScheduleForm({ ...scheduleForm, status: e.target.value })}>
-                {SHIFT_STATUSES.map(status => <option key={status} value={status}>{status}</option>)}
-              </select></label>
-              {scheduleForm.status === 'Covered' && (
-                <label>Covered By<select value={scheduleForm.coveredByEmployeeId} onChange={e => setScheduleForm({ ...scheduleForm, coveredByEmployeeId: e.target.value })}>
-                  <option value="">Not covered</option>
-                  {activeEmployees.map(emp => <option key={emp.id} value={clockEmployeeId(emp)}>{employeeName(emp)}</option>)}
-                </select></label>
-              )}
-            </> : renderShiftRepeatFields()}
-            <div className="tc-form-actions">
-              <button className="btn-primary-sm" type="submit" disabled={savingSchedule}>{editingScheduleId ? 'Update Shift' : 'Add Shift'}</button>
-              {editingScheduleId && <button className="settings-secondary-btn" type="button" onClick={() => resetScheduleForm()}>Cancel</button>}
-            </div>
-          </form>
           )}
-
           <div className="tc-posted-schedule">
             <div className="tc-posted-title">
               <h3>{postedDepartmentName} Schedule</h3>
               <span>{formatWeekRangeLabel(scheduleWeekStart)} (Monday – Sunday)</span>
+              {scheduleAvailability.loaded && (
+                <label className="tc-av-toggle" title="Shade the days and hours people said they can't work (from Schedule → My availability)">
+                  <input type="checkbox" checked={showAvailability} onChange={toggleShowAvailability} />
+                  Show availability
+                  {showAvailability && <span className="tc-av-legend"><i className="off" /> Not available <i className="part" /> Some hours</span>}
+                </label>
+              )}
             </div>
+            {scheduleEmails && effectiveScheduleDept !== 'all' && (() => {
+              const { emails = [], settings = {}, smtpReady } = scheduleEmails
+              // Newest row per person (the log is newest first), so a re-post doesn't double count.
+              const seen = new Set()
+              const staffRows = emails.filter(r => (r.kind === 'posted' || r.kind === 'updated') && !seen.has(r.employeeId) && seen.add(r.employeeId))
+              const count = status => staffRows.filter(r => r.status === status).length
+              const auto = emails.find(r => r.kind === 'auto_post')
+              const deadline = new Date(`${addDaysISO(scheduleWeekStart, -1)}T23:59:00`)
+              const deadlineText = deadline.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
+              const posted = isSelectedWeekPosted
+              const statusLabel = { sent: 'Sent', skipped: 'No email on file', opted_out: 'Emails turned off', failed: 'Failed', done: 'Done' }
+              const kindLabel = { posted: 'Schedule', updated: 'Change', manager: 'Manager copy', reminder: 'Reminder', auto_post: 'Auto-post', shift_change: 'Shift change' }
+              return (
+                <div className="tc-sched-emails">
+                  <div className="tc-sched-emails-line">
+                    <span className="tc-sched-emails-icon" aria-hidden="true">✉</span>
+                    {!settings.emails ? (
+                      <span>Schedule emails are turned off (Time Clock ⚙ Settings).</span>
+                    ) : posted ? (
+                      staffRows.length ? (
+                        <span>
+                          <strong>{count('sent')}</strong> emailed
+                          {count('skipped') > 0 && <> · <strong>{count('skipped')}</strong> no email on file</>}
+                          {count('opted_out') > 0 && <> · <strong>{count('opted_out')}</strong> turned off</>}
+                          {count('failed') > 0 && <> · <strong className="bad">{count('failed')}</strong> failed</>}
+                          {auto && <> · posted automatically</>}
+                        </span>
+                      ) : <span>Posted — no schedule emails were sent for this week{emails.length ? '' : ' (it was posted before emails were turned on, or the emails are still going out)'}.</span>
+                    ) : settings.autoPost ? (() => {
+                      // The server says what the Sunday 11:59 PM auto-post will really do for this week.
+                      const st = scheduleEmails.autoPost?.state || (deadline > new Date() ? 'scheduled' : 'soon')
+                      const manual = 'Click Post Schedule when it’s ready — everyone on it is emailed then.'
+                      if (st === 'no_shifts') return <span>Not posted yet. Nothing is scheduled for this week, so nothing will be posted automatically. Add shifts first.</span>
+                      if (st === 'unposted') return <span>Not posted. This week was posted before and then taken down to edit, so it won’t be posted again automatically. {manual}</span>
+                      if (st === 'before_auto' || st === 'past') return <span>Not posted yet. This week’s automatic posting time has already passed, so it won’t be posted automatically. {manual}</span>
+                      if (st === 'scheduled') return <span>Not posted yet. If nobody posts it first, it will be <strong>posted and emailed automatically</strong> on {deadlineText} at 11:59 PM.</span>
+                      return <span>Not posted yet. It will be posted and emailed automatically within a few minutes.</span>
+                    })() : <span>Not posted yet. Everyone on it is emailed when you click Post Schedule.</span>}
+                    {!smtpReady && settings.emails && <span className="bad"> Email (SMTP) isn't set up in Settings, so nothing can be sent.</span>}
+                    {emails.length > 0 && (
+                      <button type="button" className="tc-sched-emails-toggle" onClick={() => setScheduleEmailsOpen(v => !v)}>
+                        {scheduleEmailsOpen ? 'Hide details' : 'Details'}
+                      </button>
+                    )}
+                  </div>
+                  {scheduleEmailsOpen && emails.length > 0 && (
+                    <table className="tc-sched-emails-table">
+                      <thead><tr><th>Who</th><th>Type</th><th>Status</th><th>When</th></tr></thead>
+                      <tbody>
+                        {emails.map(r => (
+                          <tr key={r.id}>
+                            <td>{r.name || '—'}{r.email && <span className="muted-small"> {r.email}</span>}</td>
+                            <td>{kindLabel[r.kind] || r.kind}{r.version ? ` · v${r.version}` : ''}</td>
+                            <td className={`st-${r.status}`} title={r.error || ''}>{statusLabel[r.status] || r.status}{r.status === 'failed' && r.error ? ` — ${r.error}` : ''}</td>
+                            <td>{new Date(r.createdAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )
+            })()}
             <div className="tc-posted-table-wrap">
               <table className="tc-posted-table">
                 <thead>
@@ -3960,7 +4379,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                             const cellShifts = scheduleCellMap.get(`${clockEmployeeId(employee)}|${day.iso}`) || []
                             const cellDept = cellShifts[0]?.departmentId || employee.departmentId
                             const cellPosted = isWeekPosted(cellDept, day.iso)
-                            const cellManageable = !cellPosted && (scheduleManageAll || (scheduleManageOwn && cellDept === myDeptId))
+                            const cellManageable = !cellPosted && managesSchedDept(cellDept)
                             // Released shifts someone else picked up: display-only, 0 hours.
                             const releasedTags = (releasedByCell.get(`${clockEmployeeId(employee)}|${day.iso}`) || []).map(item => (
                               <div key={`rel_${item.id}`} className="tc-cell-released" title={`Released — covered by ${item.assignedEmployeeName || item.assignedEmployeeId}`}>
@@ -3969,12 +4388,21 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                                 <span className="tc-cell-notes">Covered by {item.assignedEmployeeName || item.assignedEmployeeId}</span>
                               </div>
                             ))
+                            // Availability shading: hatched = said they can't work that day,
+                            // tinted = only some hours (shown as a small line).
+                            const avEntry = showAvailability ? availPeople[clockEmployeeId(employee)] : null
+                            const avDay = avEntry ? dayAvailability(avEntry, day.iso) : null
+                            const avClass = avDay?.mode === 'off' ? ' tc-av-off' : avDay?.mode === 'times' ? ' tc-av-part' : ''
+                            const avTitle = avDay && avDay.mode !== 'all' ? `Availability: ${describeDay(avDay)}${avDay.note ? ` — ${avDay.note}` : ''}` : ''
                             return (
                               <td
                                 key={day.iso}
-                                className={`${cellShifts.length ? '' : 'is-off'}${cellPosted ? ' tc-cell-locked' : ''}`}
-                                title={cellPosted ? 'Posted — use "Edit Posted Schedule" to make changes' : ''}
+                                className={`${cellShifts.length ? '' : 'is-off'}${cellPosted ? ' tc-cell-locked' : ''}${avClass}${shiftCell && !editingScheduleId && shiftCell.employeeId === clockEmployeeId(employee) && shiftCell.date === day.iso ? ' tc-cell-selected' : ''}`}
+                                title={[cellPosted ? 'Posted — use "Edit Posted Schedule" to make changes' : '', avTitle].filter(Boolean).join('\n')}
                               >
+                                {avDay && avDay.mode !== 'all' && (
+                                  <span className="tc-av-line">{avDay.mode === 'off' ? (avDay.exception ? 'Day off requested' : 'Not available') : describeDay(avDay)}</span>
+                                )}
                                 {cellShifts.length === 0 && releasedTags.length > 0 ? (
                                   <div className="tc-cell-shifts">
                                     {releasedTags}
@@ -3994,15 +4422,18 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                                     {cellShifts.map(shift => (
                                       <div
                                         key={shift.id}
-                                        className={`tc-cell-shift${cellManageable || (cellPosted && shift.employeeId !== myEmployeeId && mayReleaseShift(shift)) ? ' tc-cell-clickable' : ''}`}
+                                        className={`tc-cell-shift${cellManageable || (cellPosted && shift.employeeId !== myEmployeeId && mayReleaseShift(shift)) ? ' tc-cell-clickable' : ''}${shift.id === editingScheduleId ? ' is-editing' : ''}`}
                                         title={cellPosted && shift.employeeId !== myEmployeeId && mayReleaseShift(shift) ? 'Click to give this shift as a day off / release it' : undefined}
                                         onClick={() => handleCellClick(employee, day, shift)}
                                       >
                                         <strong>{shiftText(shift)}</strong>
+                                        {avEntry && !NON_WORKING_STATUSES.includes(shift.status) && coversShift(avEntry, shift.date, shift.startTime, shift.endTime) === 'no' && (
+                                          <span className="tc-av-tag" title={outsideReason(avEntry, shift.date)}>⚠ Outside availability</span>
+                                        )}
                                         {shift.workArea && <span className="tc-cell-workarea">{shift.workArea}</span>}
                                         {shift.pickedUp && (
-                                          <span className="tc-os-tag picked" title={`Picked up from ${shift.pickedUp.fromEmployeeName || shift.pickedUp.fromEmployeeId}${shift.pickedUp.assignedByManager ? ' (assigned by manager)' : ''}`}>
-                                            Picked Up Shift
+                                          <span className="tc-os-tag picked" title={`${shift.pickedUp.swap ? 'Swapped with' : 'Picked up from'} ${shift.pickedUp.fromEmployeeName || shift.pickedUp.fromEmployeeId}${shift.pickedUp.assignedByManager ? ' (assigned by manager)' : ''}`}>
+                                            {shift.pickedUp.swap ? 'Swapped Shift' : 'Picked Up Shift'}
                                           </span>
                                         )}
                                         {shift.notes && <span className="tc-cell-notes">{shift.notes}</span>}
@@ -4039,7 +4470,19 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                               </td>
                             )
                           })}
-                          <td className="tc-hours-cell">{(employeeWeeklyHours.get(clockEmployeeId(employee)) || 0).toFixed(1)} hrs</td>
+                          {(() => {
+                            const weekHours = employeeWeeklyHours.get(clockEmployeeId(employee)) || 0
+                            const avEntry = showAvailability ? availPeople[clockEmployeeId(employee)] : null
+                            // Limit sent for this week beats the usual one.
+                            const maxHours = avEntry ? (avEntry.weeks?.[scheduleWeekStart] ? avEntry.weeks[scheduleWeekStart].maxHours : avEntry.maxHours) : null
+                            const over = maxHours != null && Number(maxHours) > 0 && weekHours > Number(maxHours) + 0.001
+                            return (
+                              <td className={`tc-hours-cell${over ? ' tc-av-over' : ''}`} title={maxHours != null ? `Their weekly limit: ${maxHours} hrs` : undefined}>
+                                {weekHours.toFixed(1)} hrs
+                                {maxHours != null && <span className="tc-av-max">{over ? '⚠ ' : ''}max {Number(maxHours)}</span>}
+                              </td>
+                            )
+                          })()}
                         </tr>
                       ))}
                     </Fragment>
@@ -4088,6 +4531,128 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             })()}
           </div>
 
+            </div>
+
+          </div>
+
+          {shiftEditorOpen && !scheduleLocked && (
+            <div className="tc-cell-modal-overlay tc-shift-overlay" onMouseDown={e => { if (e.target === e.currentTarget) closeShiftEditor() }}>
+              <div className="tc-shift-editor" role="dialog" aria-modal="true" aria-label="Shift editor">
+                <div className="tc-emp-editor-head">
+                  <div>
+                    <div className="sec-label">Shift Editor</div>
+                    <h3>{editorTitle}</h3>
+                  </div>
+                  <button type="button" className="tc-cell-modal-close" onClick={closeShiftEditor} aria-label="Close">✕</button>
+                </div>
+                <form
+                  id="tc-shift-form"
+                  className="tc-shift-form"
+                  autoComplete="off"
+                  onSubmit={async e => { if (await saveScheduleForm(e)) { setShiftDirty(false); setShiftCell(null); setShiftEditorOpen(false) } }}
+                  onChangeCapture={() => setShiftDirty(true)}
+                  onClickCapture={e => { if (e.target.closest?.('.tc-repeat-day, .tc-emp-dropdown-item')) setShiftDirty(true) }}
+                >
+                  <div className="vfield-grid">
+                    <EmpField label="Employee" wide>
+                      <div className="tc-shift-emp-search">
+                        <input
+                          className="form-input"
+                          placeholder="Search employee..."
+                          value={scheduleEmpQuery}
+                          onChange={e => { setScheduleEmpQuery(e.target.value); setScheduleEmpOpen(true) }}
+                          onFocus={() => { setScheduleEmpQuery(''); setScheduleEmpOpen(true) }}
+                          onBlur={() => setTimeout(() => { setScheduleEmpOpen(false); if (scheduleForm.employeeId) { const emp = employeeMap.get(scheduleForm.employeeId); setScheduleEmpQuery(emp ? `${employeeName(emp)} (${clockEmployeeId(emp)})` : '') } else { setScheduleEmpQuery('') } }, 150)}
+                        />
+                        {scheduleEmpOpen && (() => {
+                          const q = scheduleEmpQuery.toLowerCase()
+                          const filtered = activeEmployees
+                            .filter(emp => managesSchedDept(emp.departmentId))
+                            .filter(emp => !q || employeeName(emp).toLowerCase().includes(q) || clockEmployeeId(emp).includes(q))
+                          return filtered.length > 0 && (
+                            <div className="tc-emp-dropdown">
+                              {filtered.map(emp => (
+                                <div key={emp.id} className="tc-emp-dropdown-item" onMouseDown={e => e.preventDefault()} onClick={() => {
+                                  const empId = clockEmployeeId(emp)
+                                  const tcName = employeeName(emp).toLowerCase()
+                                  const mainEmp = (config.employees || []).find(me =>
+                                    (me.displayName || `${me.firstName || ''} ${me.lastName || ''}`.trim()).toLowerCase() === tcName
+                                  )
+                                  const deptId = mainEmp?.departmentId || emp.departmentId || scheduleForm.departmentId
+                                  // Prefill the employee's home work area only if it's configured for the target department.
+                                  const deptWorkAreas = (config.departments || []).find(d => d.id === deptId)?.workAreas || []
+                                  const homeWorkArea = emp.workArea || mainEmp?.workArea
+                                  const prefillWorkArea = homeWorkArea && deptWorkAreas.includes(homeWorkArea) ? homeWorkArea : ''
+                                  setScheduleForm({ ...scheduleForm, employeeId: empId, departmentId: deptId, workArea: prefillWorkArea })
+                                  setScheduleEmpQuery(`${employeeName(emp)} (${empId})`)
+                                  setScheduleEmpOpen(false)
+                                }}>
+                                  {employeeName(emp)} <span style={{color:'var(--text3)',fontSize:13}}>({clockEmployeeId(emp)})</span>
+                                </div>
+                              ))}
+                            </div>
+                          )
+                        })()}
+                      </div>
+                    </EmpField>
+                    <EmpField label="Department">
+                      <span className="tc-emp-readonly">
+                        {scheduleForm.departmentId
+                          ? (config.departments || []).find(d => d.id === scheduleForm.departmentId)?.name || scheduleForm.departmentId
+                          : 'Select an employee first'}
+                      </span>
+                    </EmpField>
+                    <EmpField label="Work Area (optional)">
+                      {(() => {
+                        const deptWorkAreas = (config.departments || []).find(d => d.id === scheduleForm.departmentId)?.workAreas || []
+                        return deptWorkAreas.length > 0 ? (
+                          <select className="form-select" value={scheduleForm.workArea} onChange={e => setScheduleForm({ ...scheduleForm, workArea: e.target.value })}>
+                            <option value="">— No specific work area —</option>
+                            {deptWorkAreas.map(area => <option key={area} value={area}>{area}</option>)}
+                          </select>
+                        ) : (
+                          <span className="tc-emp-readonly">{scheduleForm.departmentId ? 'No work areas for this department' : 'Select an employee first'}</span>
+                        )
+                      })()}
+                    </EmpField>
+                    <EmpField label={editingScheduleId ? 'Date' : 'Week of'} wide>
+                      <input className="form-input" type="date" value={scheduleForm.date} onChange={e => changeScheduleDate(e.target.value)} />
+                    </EmpField>
+                    {(editingScheduleId || shiftRepeat.sameTime || shiftRepeat.days.length <= 1) && <>
+                      <EmpField label="Start Time"><input className="form-input" type="time" value={scheduleForm.startTime} onChange={e => setScheduleForm({ ...scheduleForm, startTime: e.target.value })} /></EmpField>
+                      <EmpField label="End Time"><input className="form-input" type="time" value={scheduleForm.endTime} onChange={e => setScheduleForm({ ...scheduleForm, endTime: e.target.value })} /></EmpField>
+                    </>}
+                    {editingScheduleId && <>
+                      <EmpField label="Status" wide={scheduleForm.status !== 'Covered'}>
+                        <select className="form-select" value={scheduleForm.status} onChange={e => setScheduleForm({ ...scheduleForm, status: e.target.value })}>
+                          {SHIFT_STATUSES.map(status => <option key={status} value={status}>{status}</option>)}
+                        </select>
+                      </EmpField>
+                      {scheduleForm.status === 'Covered' && (
+                        <EmpField label="Covered By">
+                          <select className="form-select" value={scheduleForm.coveredByEmployeeId} onChange={e => setScheduleForm({ ...scheduleForm, coveredByEmployeeId: e.target.value })}>
+                            <option value="">Not covered</option>
+                            {activeEmployees.map(emp => <option key={emp.id} value={clockEmployeeId(emp)}>{employeeName(emp)}</option>)}
+                          </select>
+                        </EmpField>
+                      )}
+                    </>}
+                  </div>
+                  {!editingScheduleId && <div className="tc-shift-repeat">{renderShiftRepeatFields()}</div>}
+                  {renderAvailabilityPreview()}
+                  {scheduleNotice && <div className="timeclock-notice">{scheduleNotice}</div>}
+                  <div className="tc-shift-popup-actions">
+                    <button type="submit" className="btn-primary-sm" disabled={savingSchedule}>
+                      {savingSchedule ? 'Saving…' : editingScheduleId ? 'Save' : 'Add shift'}
+                    </button>
+                    {editingScheduleId && <button type="button" className="settings-danger-btn" onClick={() => deleteSchedule(editingScheduleId)}>Remove</button>}
+                    <button type="button" className="settings-secondary-btn" onClick={closeShiftEditor}>Cancel</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
           <div className="tc-table-wrap">
             <table className="tc-table">
               <thead><tr><th>Date</th><th>Employee</th><th>Department</th><th>Shift</th><th>Status</th><th>Covered By</th><th>Notes</th><th>Actions</th></tr></thead>
@@ -4105,14 +4670,14 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                       <td>{shift.startTime} - {shift.endTime}</td>
                       <td>
                         <span className={`tc-pill ${shift.status === 'Scheduled' ? 'ok' : 'warn'}`}>{shift.status}</span>
-                        {shift.pickedUp && <div><span className="tc-os-tag picked">Picked up from {shift.pickedUp.fromEmployeeName || shift.pickedUp.fromEmployeeId}</span></div>}
+                        {shift.pickedUp && <div><span className="tc-os-tag picked">{shift.pickedUp.swap ? 'Swapped with' : 'Picked up from'} {shift.pickedUp.fromEmployeeName || shift.pickedUp.fromEmployeeId}</span></div>}
                       </td>
                       <td>{coveredBy ? employeeName(coveredBy) : '-'}</td>
                       <td>{shift.notes || '-'}</td>
                       <td className="tc-actions-mini">
                         {rowPosted ? postedShiftAction(shift) : (
                           <>
-                            <button className="settings-secondary-btn" type="button" onClick={() => editSchedule(shift)}>Edit</button>
+                            <button className="settings-secondary-btn" type="button" onClick={() => { editSchedule(shift); setShiftCell(null); setShiftEditorOpen(true) }}>Edit</button>
                             <button className="settings-danger-btn" type="button" onClick={() => deleteSchedule(shift.id)}>Delete</button>
                           </>
                         )}
@@ -4127,8 +4692,10 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             </table>
           </div>
         </section>
-      )}
+        )
+      })()}
 
+      {/* Shift pop-up used by Attendance → Update (Schedule has its own Shift Editor pop-up). */}
       {cellModal && (
         <div className="tc-cell-modal-overlay" onClick={() => { setCellModal(null); resetScheduleForm() }}>
           <div className="tc-cell-modal" onClick={e => e.stopPropagation()}>
@@ -4162,6 +4729,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                   </select></label>
                 )
               })()}
+              {renderAvailabilityPreview()}
               {scheduleNotice && <p className="tc-notice warn">{scheduleNotice}</p>}
               <div className="tc-cell-modal-actions">
                 <button className="btn-primary-sm" type="submit" disabled={savingSchedule}>{editingScheduleId ? 'Update Shift' : 'Add Shift'}</button>
@@ -4197,6 +4765,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
           me={openShiftsMe}
           token={session?.token}
           onClose={() => setReassignTarget(null)}
+          onStale={reloadSchedules}
           onChanged={handleOpenShiftChanged}
           onAttendanceSaved={saved => saved && setSchedules(prev => prev.map(s => s.id === saved.id ? { ...s, ...saved } : s))}
         />
@@ -4248,7 +4817,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                   // schedule-editing surface — this row must not be a backdoor
                   // around Edit Posted Schedule.
                   const rowPosted = isWeekPosted(row.departmentId, row.date)
-                  const rowDeptManageable = scheduleManageAll || (scheduleManageOwn && row.departmentId === myDeptId)
+                  const rowDeptManageable = managesSchedDept(row.departmentId)
                   const rowManageable = !rowPosted && rowDeptManageable
                   return (
                   <tr key={row.id} className={['On time', 'Scheduled', 'In progress', 'Draft', 'Not Yet Effective'].includes(row.result) ? '' : 'needs-fix'}>
@@ -4407,8 +4976,13 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             </div>
             {summaryExpanded && (
               <div className="tc-summary-export-btns">
-                <button className="btn-primary-sm" onClick={async () => downloadCsv(summaryRows, summaryStart, summaryEnd, showSummarySsn ? await loadSummarySsns() : null)}>Export CSV</button>
-                <button className="btn-primary-sm" onClick={async () => downloadSummaryPdf(summaryByEmployee, summaryTotals, summaryStart, summaryEnd, summaryDept === 'all' ? 'All Departments' : (config.departments || []).find(d => d.id === summaryDept)?.name || summaryDept, { ...summaryCols, ssn: showSummarySsn }, showSummarySsn ? await loadSummarySsns() : {})}>Export PDF</button>
+                {canViewTotals && <SummaryEye on={showSummaryTotals} onToggle={() => setShowSummaryTotals(v => !v)} />}
+                <button className="btn-primary-sm" onClick={async () => downloadCsv(summaryRows, summaryStart, summaryEnd, showSummarySsn ? await loadSummarySsns() : null, pdfShowPay)}>Export CSV</button>
+                <button className="btn-primary-sm" onClick={async () => downloadSummaryPdf(summaryByEmployee, summaryTotals, summaryStart, summaryEnd, summaryDept === 'all' ? 'All Departments' : (config.departments || []).find(d => d.id === summaryDept)?.name || summaryDept, { ...summaryCols, ssn: showSummarySsn }, showSummarySsn ? await loadSummarySsns() : {}, canViewTotals, pdfShowPay)}>Export PDF</button>
+                <label className="tc-pdf-pay-toggle" title="Untick to leave pay amounts (rate, estimated pay) off the CSV and PDF">
+                  <input type="checkbox" checked={pdfShowPay} onChange={e => togglePdfShowPay(e.target.checked)} />
+                  Include pay
+                </label>
               </div>
             )}
           </div>
@@ -4417,7 +4991,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
           <div className="tc-quick-dates">
             {(() => {
               const today = new Date()
-              const d = (dt) => dt.toISOString().slice(0, 10)
+              const d = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}` // local date, not UTC
               const dayOfWeek = today.getDay()
               const thisWeekStart = new Date(today); thisWeekStart.setDate(today.getDate() - dayOfWeek)
               const thisWeekEnd = new Date(thisWeekStart); thisWeekEnd.setDate(thisWeekStart.getDate() + 6)
@@ -4476,13 +5050,17 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
               <span>Picked Up Shifts only</span>
             </label>
           </div>
-          <div className="tc-summary">
-            <div><span>Total Hours</span><strong>{hours(summaryTotals.hours)}</strong></div>
-            <div><span>Overtime Hours</span><strong>{hours(summaryTotals.ot)}</strong></div>
-            <div><span>Extra Shift Hours (scheduled)</span><strong>{hours(summaryTotals.extra)}</strong></div>
-            <div><span>Estimated Pay</span><strong>{money(summaryTotals.pay)}</strong></div>
-            <div className={summaryTotals.incomplete > 0 ? 'tc-needs-fix-card has-issues' : 'tc-needs-fix-card is-clear'}><span>Needs Fix</span><strong>{summaryTotals.incomplete}</strong></div>
-          </div>
+          {canViewTotals ? (
+            <div className={`tc-summary${showSummaryTotals ? '' : ' is-masked'}`}>
+              <div><span>Total Hours</span><strong>{showSummaryTotals ? hours(summaryTotals.hours) : '• • • • •'}</strong></div>
+              <div><span>Overtime Hours</span><strong>{showSummaryTotals ? hours(summaryTotals.ot) : '• • • • •'}</strong></div>
+              <div><span>Extra Shift Hours (scheduled)</span><strong>{showSummaryTotals ? hours(summaryTotals.extra) : '• • • • •'}</strong></div>
+              <div><span>Estimated Pay</span><strong>{showSummaryTotals ? money(summaryTotals.pay) : '$ • • • • •'}</strong></div>
+              <div className={summaryTotals.incomplete > 0 ? 'tc-needs-fix-card has-issues' : 'tc-needs-fix-card is-clear'}><span>Needs Fix</span><strong>{summaryTotals.incomplete}</strong></div>
+            </div>
+          ) : (
+            <p className="muted-small tc-summary-hidden">Totals are hidden for your access level.</p>
+          )}
           <p className="muted-small tc-summary-rule">
             Pay uses actual clock-in/out hours only. {otPolicy.weeklyHours > 0
               ? `Overtime: worked hours over ${otPolicy.weeklyHours} in a Monday–Sunday week, paid at ${otPolicy.multiplier}× the hourly rate.`
@@ -4596,7 +5174,12 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
             </div>
           )}
           {summaryPopup && (
-            <div className="tc-popup-overlay" onClick={() => setSummaryPopup(null)}>
+            <div className="tc-popup-overlay"
+              // Close only on a real tap/click on the dark backdrop. Touch screens shift the
+              // pop-up when the on-screen keyboard opens, and a tap (or a text selection
+              // dragged past the edge) could land on the backdrop and close it mid-typing.
+              onPointerDown={e => { summaryBackdropPress.current = e.target === e.currentTarget }}
+              onClick={e => { if (summaryBackdropPress.current && e.target === e.currentTarget) setSummaryPopup(null); summaryBackdropPress.current = false }}>
               <div className="tc-popup" onClick={e => e.stopPropagation()}>
                 <div className="tc-popup-header">
                   <strong>{employeeName(summaryPopup.employee)}</strong>
@@ -4662,38 +5245,20 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                       })()}
                     </div>
                     <div className="tc-adjust-section">
-                      <span className="tc-adjust-label">Quick Adjust</span>
-                      <div className="tc-adjust-quick">
-                        {[-2, -1, -0.5, -0.25, +0.25, +0.5, +1, +2].map(v => (
-                          <button key={v} type="button" className={`tc-quick-adj-btn ${v < 0 ? 'neg' : 'pos'}`} onClick={() => {
-                            const empId = clockEmployeeId(summaryPopup.employee)
-                            const cur = hourAdjustments[empId] || 0
-                            const next = cur + v
-                            setHourAdjustments(prev => ({ ...prev, [empId]: next }))
-                            setSummaryPopup(p => ({ ...p, adjustment: next, totalHours: Math.max(0, summaryPopup.rawHours + next) }))
-                          }}>{v > 0 ? '+' : ''}{v}h</button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="tc-adjust-section">
                       <span className="tc-adjust-label">Set Final Hours</span>
                       <div className="tc-adjust-row">
                         <input
                           id="tc-adjust-input"
-                          type="number"
-                          step="0.25"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
+                          autoComplete="off"
                           className="form-input"
                           defaultValue={summaryPopup.totalHours ? Number(summaryPopup.totalHours).toFixed(2) : ''}
                           placeholder="Total hours"
+                          onFocus={keepAdjustInputVisible}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setFinalHours() } }}
                         />
-                        <button className="btn-primary-sm" onClick={() => {
-                          const val = parseFloat(document.getElementById('tc-adjust-input').value) || 0
-                          const empId = clockEmployeeId(summaryPopup.employee)
-                          const adj = val - summaryPopup.rawHours
-                          setHourAdjustments(prev => ({ ...prev, [empId]: adj }))
-                          setSummaryPopup(null)
-                        }}>Set</button>
+                        <button type="button" className="btn-primary-sm" onClick={setFinalHours}>Set</button>
                       </div>
                     </div>
                     <div className="tc-adjust-section">
@@ -4701,26 +5266,19 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                       <div className="tc-adjust-row">
                         <input
                           id="tc-adjust-custom"
-                          type="number"
-                          step="0.25"
+                          type="text"
+                          autoComplete="off"
                           className="form-input"
                           defaultValue={summaryPopup.adjustment || ''}
                           placeholder="e.g. -1.5 or +0.5"
+                          onFocus={keepAdjustInputVisible}
+                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); applyCustomAdjustment() } }}
                         />
-                        <button className="btn-primary-sm" onClick={() => {
-                          const val = parseFloat(document.getElementById('tc-adjust-custom').value) || 0
-                          const empId = clockEmployeeId(summaryPopup.employee)
-                          setHourAdjustments(prev => ({ ...prev, [empId]: val }))
-                          setSummaryPopup(null)
-                        }}>Apply</button>
+                        <button type="button" className="btn-primary-sm" onClick={applyCustomAdjustment}>Apply</button>
                       </div>
                     </div>
                     {summaryPopup.adjustment !== 0 && (
-                      <button className="settings-danger-btn" style={{marginTop:12}} onClick={() => {
-                        const empId = clockEmployeeId(summaryPopup.employee)
-                        setHourAdjustments(prev => ({ ...prev, [empId]: 0 }))
-                        setSummaryPopup(null)
-                      }}>Reset to Calculated Hours</button>
+                      <button type="button" className="settings-danger-btn" style={{marginTop:12}} onClick={() => storeAdjustment(0)}>Reset to Calculated Hours</button>
                     )}
                   </div>
                 )}

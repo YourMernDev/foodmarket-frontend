@@ -510,6 +510,21 @@ const RECORD_TYPE_META = {
   },
 }
 
+// Laptop-width screens (between the phone card layout and a wide monitor): the
+// history folds its SKU column under the item name so a day fits without scrolling.
+const LAPTOP_MEDIA = '(min-width: 701px) and (max-width: 1400px)'
+function useLaptopWidth() {
+  const [match, setMatch] = useState(() => { try { return window.matchMedia(LAPTOP_MEDIA).matches } catch { return false } })
+  useEffect(() => {
+    let mq
+    try { mq = window.matchMedia(LAPTOP_MEDIA) } catch { return undefined }
+    const onChange = () => setMatch(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return match
+}
+
 function WastageRecordView({ config, session, access, recordType }) {
   const meta = RECORD_TYPE_META[recordType]
   const canSubmit  = access.has('wastage.submit')  || access.has('*')
@@ -1276,9 +1291,12 @@ function WastageRecordView({ config, session, access, recordType }) {
   // Manager Report history table — one DataTable per day, all sharing this
   // column set (and the ⋮ show/hide menu in the card's corner).
   const splitDetails = recordType === 'DAILY_RETURN'
+  const laptopWidth = useLaptopWidth()
+  // render() runs after this statement, so it can read historyColumns.
+  const foldSku = () => splitDetails && laptopWidth && !historyColumns.hidden.has('sku')
   const historyColumns = useTableColumns(`wastage-history-${recordType}`, [
     {
-      id: 'item', label: 'Item', locked: true, width: 260,
+      id: 'item', label: 'Item', locked: true, // no width: takes the room the other columns leave
       render: row => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {row.image_data && (
@@ -1293,33 +1311,48 @@ function WastageRecordView({ config, session, access, recordType }) {
             {!splitDetails && row.condition_type && <span className="wastage-condition-badge">{row.condition_type}</span>}
             {row.is_other == 1 && !row.barcode && <span className="tc-pill warn" style={{ marginLeft: 6 }}>Other</span>}
             {!splitDetails && row.barcode && <span className="tc-pill" style={{ marginLeft: 6, fontSize: 10, opacity: 0.6 }}>#{row.barcode}</span>}
+            {/* On laptop-width screens the SKU column folds in here. */}
+            {foldSku() && row.barcode && <span className="wastage-sku wastage-item-sku">{row.barcode}</span>}
           </div>
         </div>
       ),
     },
     ...(splitDetails ? [
-      { id: 'sku', label: 'SKU / UPC', width: 130, nowrap: true, render: row => (row.barcode ? <span className="wastage-sku">{row.barcode}</span> : '—') },
-      { id: 'returns', label: 'Returns', width: 115, nowrap: true, render: row => (row.condition_type ? <span className="wastage-condition-badge" style={{ marginLeft: 0 }}>{row.condition_type}</span> : '—') },
-      { id: 'vendor', label: 'Vendor', width: 180, render: row => row.vendor_name || '—' },
+      { id: 'sku', label: 'SKU / UPC', width: 118, nowrap: true, render: row => (row.barcode ? <span className="wastage-sku">{row.barcode}</span> : '—') },
+      { id: 'returns', label: 'Returns', width: 116, render: row => (row.condition_type ? <span className="wastage-condition-badge" style={{ marginLeft: 0 }}>{row.condition_type}</span> : '—') },
+      { id: 'vendor', label: 'Vendor', width: 124, render: row => row.vendor_name || '—' },
     ] : []),
-    { id: 'qty', label: 'Qty', mobileLabel: 'Quantity', align: 'right', width: 65, render: row => formatQuantity(row.quantity) },
-    { id: 'unit', label: 'Unit Price', align: 'right', width: 95, render: row => money(row.unit_price) },
-    { id: 'total', label: 'Total Loss', align: 'right', width: 100, render: row => <strong style={{ color: 'var(--danger)' }}>{money(row.total_cost)}</strong> },
-    { id: 'by', label: 'Logged By', width: 125, nowrap: true, render: row => row.logged_by || '—' },
-    { id: 'time', label: 'Time', width: 130, nowrap: true, render: row => formatDateTime(row.created_at, config.timezone) },
-    { id: 'notes', label: 'Notes', render: row => <ExpandableText text={row.notes} /> }, // no width: takes all the leftover room
+    { id: 'qty', label: 'Qty', mobileLabel: 'Quantity', align: 'right', width: 50, render: row => formatQuantity(row.quantity) },
+    { id: 'unit', label: 'Unit Price', align: 'right', width: 82, render: row => money(row.unit_price) },
+    { id: 'total', label: 'Total Loss', align: 'right', width: 88, render: row => <strong style={{ color: 'var(--danger)' }}>{money(row.total_cost)}</strong> },
+    // Who + when in one column (name, time underneath) so the row fits without scrolling sideways.
     {
-      id: 'actions', label: '', mobileLabel: 'Actions', locked: true, width: 190,
+      id: 'by', label: 'Logged', width: 130,
       render: row => (
-        <>
+        <div className="wastage-logged">
+          <span>{row.logged_by || '—'}</span>
+          <small>{formatDateTime(row.created_at, config.timezone)}</small>
+        </div>
+      ),
+    },
+    { id: 'notes', label: 'Notes', width: '10%', render: row => <ExpandableText text={row.notes} /> },
+    {
+      id: 'actions', label: '', mobileLabel: 'Actions', locked: true, width: 120,
+      render: row => (
+        <div className="wastage-row-actions">
           {recordType === 'DAILY_RETURN' && row.processed_status !== 'CREDITED' && (
             <button type="button" className="settings-secondary-btn" onClick={() => openEditEntry(row)}>Edit</button>
           )}
           <button className="settings-danger-btn" onClick={() => handleDelete(row.id)}>Delete</button>
-        </>
+        </div>
       ),
     },
   ])
+  // Smallest width before a day's table scrolls sideways: the fixed columns plus
+  // room for the item name (and notes, which take a share of the width).
+  const historyTableColumns = foldSku() ? historyColumns.columns.filter(c => c.id !== 'sku') : historyColumns.columns
+  const historyMinWidth = historyTableColumns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0)
+    + (laptopWidth ? 150 : 180) + (historyTableColumns.some(c => c.id === 'notes') ? (laptopWidth ? 90 : 100) : 0)
 
   async function handleExportPdf() {
     if (exportingPdf || entries.length === 0) return
@@ -1750,36 +1783,34 @@ function WastageRecordView({ config, session, access, recordType }) {
             ) : entries.length === 0 ? (
               <div className="tc-empty">No {meta.label.toLowerCase()} entries for this period.</div>
             ) : (
-              <>
-              {/* ⋮ column menu sits right above the tables (outside the scrolling wrap so its dropdown isn't clipped). */}
-              {historyColumns.menu && (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+              <div className="tc-table-wrap wastage-history-days">
+                {/* Heading row with the ⋮ column menu (outside the scrolling tables so its dropdown isn't clipped). */}
+                <div className="wastage-history-toolbar">
+                  <h3>Entries by day</h3>
                   {historyColumns.menu}
                 </div>
-              )}
-              <div className="tc-table-wrap">
                 {Object.entries(grouped)
                   .sort(([a], [b]) => b.localeCompare(a))
                   .map(([date, rows]) => (
                     <div key={date} className="tc-log-day">
                       <h3>
                         {formatDate(date)}
-                        <span style={{ fontWeight: 400, fontSize: '0.85em', marginLeft: 12, opacity: 0.6 }}>
+                        <span className="wastage-day-loss">
                           {money(rows.reduce((s, r) => s + Number(r.total_cost || 0), 0))} loss
                         </span>
                       </h3>
                       <DataTable
                         className="wastage-history-table orv-fixed"
-                        columns={historyColumns.columns}
+                        columns={historyTableColumns}
                         rows={rows}
                         rowKey="id"
+                        minWidth={historyMinWidth}
                         totals={{ total: <strong>{money(rows.reduce((s, r) => s + Number(r.total_cost || 0), 0))}</strong> }}
                         totalsLabel={`Total · ${rows.length} item${rows.length === 1 ? '' : 's'}`}
                       />
                     </div>
                   ))}
               </div>
-              </>
             )}
           </section>
         </>
