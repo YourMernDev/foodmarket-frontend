@@ -26,6 +26,7 @@ import { openMarginListPdf } from '../marginListOpen.js'
 
 const STORAGE_KEY = 'orvion_inventory_prototype_v1'
 const INVOICE_TRACKER_VIEW_KEY = 'orvion_invoice_tracker_view_v1'
+import { lowMarginLimit } from '../marginListOpen.js'
 const LOW_MARGIN_THRESHOLD = 30
 const DEFAULT_INVENTORY_WORKSPACES = [
   { id: 'inventory1', name: 'Inventory 1' },
@@ -39,6 +40,9 @@ const LINE_ISSUE_TYPES = [
   ['Expired', 'Expired'],
   ['Partial damage', 'Partial damage'],
   ['Missing', 'Missing (charged, not delivered)'],
+  ['Returned', 'Returned to vendor'],
+  // Came right but was never ordered: we still pay and it still goes to Markt POS — flag only, no units.
+  ['Not ordered', 'Received, not ordered'],
 ]
 
 const INVOICE_STATUS_OPTIONS = ['Draft', 'Received', 'Inventory In Process', 'Submitted for Admin Review', 'Submitted for Manager', 'Completed', 'Data Entry in Process', 'Waiting for pics', 'Ordered']
@@ -1661,8 +1665,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
         case_cost: line.caseCost,
         case_count: line.caseCount,
         retail_price: line.retailPrice,
-        damage_units: line.damageUnits,
-        issue_type: Number(line.damageUnits || 0) > 0 ? (line.issueType || 'Damage') : null,
+        damage_units: line.issueType === 'Not ordered' ? 0 : line.damageUnits,
+        issue_type: line.issueType === 'Not ordered' ? 'Not ordered' : Number(line.damageUnits || 0) > 0 ? (line.issueType || 'Damage') : null,
         is_new_item: line.isNewItem ? 1 : 0,
         notes: line.notes,
         match_status: line.matchStatus || (line.productId ? 'exact' : 'unmatched'),
@@ -1695,7 +1699,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
     const savedInvoiceNumber = header.invoiceNumber.trim()
     const lowMarginCount = lines.filter(line => {
       if (!(Number(line.retailPrice) > 0)) return false
-      return calcLine(line).marginPct < LOW_MARGIN_THRESHOLD
+      return calcLine(line).marginPct < lowMarginLimit(line.department)
     }).length
     const remembered = Number(res.barcodesRemembered || 0)
     save(data, `Invoice received. Net payable ${money(res.netPayable)}.${uploaded.length ? ` ${uploaded.length} document(s) attached.` : ''}${remembered ? ` ${remembered} invoice barcode${remembered === 1 ? '' : 's'} linked for next time.` : ''}`)
@@ -1729,7 +1733,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
     const retail = Number(line.retailPrice || 0)
     if (!(retail > 0)) return false
     const c = calcLine(line)
-    return c.marginPct < LOW_MARGIN_THRESHOLD || c.costPerUnit > retail
+    return c.marginPct < lowMarginLimit(line.department) || c.costPerUnit > retail
   }).length
   // Status / assigned / notes / documents stay open when something there needs attention.
   const moreOpen = showMore || preparingDocs || docQueue.length > 0
@@ -2154,13 +2158,13 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
               const costChanged = Number(line.previousCost || 0) > 0 && !sameCents(line.previousCost, calc.costPerUnit)
               const suggestedCaseCost = freeCasePriceCheck(line, calc, header)
               const hasRetail = line.retailPrice !== '' && Number(line.retailPrice) > 0
-              const lowMargin = hasRetail && calc.marginPct < LOW_MARGIN_THRESHOLD
+              const lowMargin = hasRetail && calc.marginPct < lowMarginLimit(line.department)
               const costOverRetail = hasRetail && calc.costPerUnit > Number(line.retailPrice)
               const isSecondary = line.posVendorId != null && String(line.posVendorId) !== String(header.vendorId)
               const rowClass = line.isNewItem ? 'inv-row-new' : (lowMargin || costOverRetail ? 'danger' : (costChanged ? 'warn' : ''))
               const isFreeform = !!(line.extracted || line.manual) // extracted/manual line — description/UPC/item code stay staff-editable even once linked (Retail stays read-only reference for all lines)
               const rs = rowSearch[line.id] || {}
-              const extrasCount = (Number(line.damageUnits || 0) > 0 ? 1 : 0) + (lineExpiryRows(line).length ? 1 : 0) + (String(line.notes || '').trim() ? 1 : 0)
+              const extrasCount = (Number(line.damageUnits || 0) > 0 || line.issueType === 'Not ordered' ? 1 : 0) + (lineExpiryRows(line).length ? 1 : 0) + (String(line.notes || '').trim() ? 1 : 0)
               const extrasOpen = !!openExtras[line.id] || lineExpiryOver(line)
               return (
                 <Fragment key={line.id}>
@@ -2371,7 +2375,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
           {lowMarginLines > 0 && <span className="inv-total-label ri-low-count">⚠ {lowMarginLines} under {LOW_MARGIN_THRESHOLD}% margin</span>}
           {expiryOver && <span className="inv-total-label" style={{ color: 'var(--danger)' }}>A line has more units with a date than it received. Fix the Expires column to save.</span>}
         </div>
-        <input style={{ flex: '1 1 260px', minWidth: 200 }} placeholder="Still open on this invoice (items not found, new items…)" value={draftNote} onChange={e => setDraftNote(e.target.value)} maxLength={500} />
+        <input className="ri-open-note" aria-label="Still open on this invoice" placeholder="Still open on this invoice (items not found, new items…)" value={draftNote} onChange={e => setDraftNote(e.target.value)} maxLength={500} />
         <SmallButton disabled={!canReceive || draftBusy || (!lines.length && !header.invoiceNumber.trim() && !header.vendorId)} onClick={saveAsDraft}>
           {draftBusy ? 'Saving…' : 'Save as draft'}
         </SmallButton>

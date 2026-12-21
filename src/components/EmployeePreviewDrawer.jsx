@@ -112,7 +112,7 @@ export default function EmployeePreviewDrawer({
             </div>
           </div>
           <div className="inv-drawer-header-actions">
-            <button type="button" className="settings-secondary-btn" onClick={onEdit}>Edit</button>
+            <button type="button" className="settings-secondary-btn" onClick={() => onEdit()}>Edit</button>
             <button type="button" className="inv-drawer-nav" disabled={!hasPrev} onClick={onPrev} aria-label="Previous employee" title="Previous employee">{icon('M15 18l-6-6 6-6')}</button>
             <button type="button" className="inv-drawer-nav" disabled={!hasNext} onClick={onNext} aria-label="Next employee" title="Next employee">{icon('M9 18l6-6-6-6')}</button>
             <button type="button" className="inv-drawer-close" onClick={onClose} aria-label="Close" title="Close">{icon('M18 6L6 18M6 6l12 12')}</button>
@@ -124,7 +124,7 @@ export default function EmployeePreviewDrawer({
             <div className="inv-subtitle">Contact</div>
             <div className="inv-form-grid">
               <div className="inv-field"><span>Phone</span><div>{employee.phone ? <a href={`tel:${employee.phone.replace(/[^\d+]/g, '')}`}>{employee.phone}</a> : <span className="tc-emp-empty">Not saved</span>}</div></div>
-              <div className="inv-field"><span>Email</span><div className="tc-emp-email">{email ? <a href={`mailto:${email}`}>{email}</a> : <span className="tc-emp-empty">Not saved</span>}</div></div>
+              <div className="inv-field"><span>Email</span><div className="tc-emp-email">{email ? <a href={`mailto:${email}`}>{email}</a> : <span className="tc-emp-empty">Not saved</span>} <button type="button" className="tc-emp-link" onClick={() => onEdit('email')}>{email ? 'Change' : 'Add'}</button></div></div>
             </div>
           </div>
 
@@ -159,7 +159,7 @@ export default function EmployeePreviewDrawer({
                 </div>
               ) : (<>
               {!email ? (
-                <p className="tc-emp-hint">No email saved for {name}. <button type="button" className="tc-emp-link" onClick={onEdit}>Edit the employee</button> to add one.</p>
+                <p className="tc-emp-hint">No email saved for {name}. <button type="button" className="tc-emp-link" onClick={() => onEdit('email')}>Edit the employee</button> to add one.</p>
               ) : (
                 <form className="tc-emp-compose" onSubmit={send}>
                   <div className="tc-emp-to">To: <strong>{email}</strong></div>

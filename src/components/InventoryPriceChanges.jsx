@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import DateRangePicker from './DateRangePicker.jsx'
 import DataTable, { useTableColumns, useTableSort } from './DataTable.jsx'
-import { fetchPriceChanges, fetchLowMarginFollowup, fetchCostChanges, fetchInventoryVendors } from '../api.js'
+import { fetchPriceChanges, fetchLowMarginFollowup, fetchCostChanges, fetchInventoryVendors, fetchReceivingInvoices, fetchVendorPrices, fetchVendorComparePos } from '../api.js'
 import { usePersistedView } from '../persistedView.js'
+import { lowMarginLimit } from '../marginListOpen.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
 import { ItemHistoryProvider, ItemLink, ItemHistoryView, PeriodCompare } from './PriceHistoryCompare.jsx'
 
@@ -68,7 +69,7 @@ const FOLLOWUP_STATUS = {
 // Still low = under 30% on today's POS retail (price not changed, raised but still low, lowered, not in POS).
 // Fixed = today's POS retail gives 30% or more. The page shows both lists, still-low first.
 const STATUS_CHIPS = [['split', 'Still low + fixed'], ['low', 'Still low'], ['fixed', 'Margin fixed'], ['all', 'All']]
-const isFixedLine = l => l.current_margin !== null && l.current_margin !== undefined && Number(l.current_margin) >= 30
+const isFixedLine = l => l.current_margin !== null && l.current_margin !== undefined && Number(l.current_margin) >= lowMarginLimit(l.department)
 
 // ── Low Margin ────────────────────────────────────────────────────────────────
 // The server returns every low-margin line in the chosen period; vendor, invoice,
@@ -113,7 +114,7 @@ function optionsFrom(lines, keyOf, labelOf) {
 
 const lineStatus = l => isFixedLine(l) ? { label: 'Margin fixed', cls: 'pc-badge ok' } : l.status === 'raised' ? { label: 'Raised, still low', cls: 'pc-badge warn' } : (FOLLOWUP_STATUS[l.status] || FOLLOWUP_STATUS.unknown)
 const num = v => (v === null || v === undefined || v === '' ? null : Number(v))
-const marginCell = v => <span className={num(v) !== null && Number(v) < 30 ? 'pc-low-margin' : undefined}>{pct(v)}</span>
+const marginCell = (v, dept) => <span className={num(v) !== null && Number(v) < lowMarginLimit(dept) ? 'pc-low-margin' : undefined}>{pct(v)}</span>
 
 const LOW_COLUMNS = [
   { id: 'received', label: 'Received', width: 112, nowrap: true, sortValue: l => l.received_date, render: l => dateUS(l.received_date) },
@@ -121,9 +122,9 @@ const LOW_COLUMNS = [
   { id: 'item', label: 'Item', locked: true, sortValue: l => l.description, render: l => <><ItemLink upc={l.product_upc}>{l.description || '—'}</ItemLink><small>{[l.item_code, l.product_upc, l.department].filter(Boolean).join(' · ')}</small></> },
   { id: 'cost', label: 'Unit cost', align: 'right', width: 112, sortValue: l => num(l.cost_per_unit), render: l => <>{money(l.cost_per_unit)}{Number(l.free_cases) > 0 && <small className="inv-free-note">+ {qty(l.free_cases)} free case{Number(l.free_cases) === 1 ? '' : 's'}</small>}</> },
   { id: 'retailThen', label: 'Retail then', align: 'right', width: 124, sortValue: l => num(l.retail_at_receiving), render: l => money(l.retail_at_receiving) },
-  { id: 'marginThen', label: 'Margin then', align: 'right', width: 128, sortValue: l => num(l.margin_at_receiving), render: l => marginCell(l.margin_at_receiving) },
+  { id: 'marginThen', label: 'Margin then', align: 'right', width: 128, sortValue: l => num(l.margin_at_receiving), render: l => marginCell(l.margin_at_receiving, l.department) },
   { id: 'retailNow', label: 'Retail now', align: 'right', width: 120, sortValue: l => num(l.current_retail), render: l => money(l.current_retail) },
-  { id: 'marginNow', label: 'Margin now', align: 'right', width: 124, sortValue: l => num(l.current_margin), render: l => marginCell(l.current_margin) },
+  { id: 'marginNow', label: 'Margin now', align: 'right', width: 124, sortValue: l => num(l.current_margin), render: l => marginCell(l.current_margin, l.department) },
   { id: 'status', label: 'Status', width: 170, sortValue: l => lineStatus(l).label, render: l => { const st = lineStatus(l); return <><span className={st.cls}>{st.label}</span>{l.changed_at && <small>{dateUS(l.changed_at)}</small>}</> } },
 ]
 
@@ -229,8 +230,8 @@ function LowMarginReportInner({ session }) {
         <PdfButton busy={pdfBusy} disabled={loading || !shown.length} onClick={downloadPdf} />
       </div>
       <p className="pc-intro">
-        Items under 30% margin on received invoices, compared with today's Markt POS retail. Pick a period, then narrow it by vendor,
-        invoice or department. Once the price is changed in the POS and the margin reaches 30%, the item moves from <em>Still low margin</em> to <em>Price changed — margin now OK</em> after the next sync.
+        Items under 30% margin (dairy: 25%) on received invoices, compared with today's Markt POS retail. Pick a period, then narrow it by vendor,
+        invoice or department. Once the price is changed in the POS and the margin reaches its minimum (30%, dairy 25%), the item moves from <em>Still low margin</em> to <em>Price changed — margin now OK</em> after the next sync.
       </p>
       <div className="pc-toolbar">
         <label className="drp-field"><span>Period</span>
@@ -430,6 +431,10 @@ function VendorComparison({ session }) {
   const [searchText, setSearchText] = useState('')
   const search = useDebounced(searchText.trim())
   const [vendor, setVendor] = useState('')
+  const [vendorB, setVendorB] = useState('')   // "Compare with": both set = head-to-head
+  const [h2hSide, setH2hSide] = useState('all')
+  const [h2hSource, setH2hSource] = useState('invoices')   // 'invoices' | 'pos' (Markt POS vendor lists, no invoices)
+  const [h2hRows, setH2hRows] = useState([])
   const [vendors, setVendors] = useState([])
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -443,7 +448,29 @@ function VendorComparison({ session }) {
     fetchInventoryVendors(session?.token).then(res => { if (res.ok) setVendors((res.vendors || []).filter(v => !Number(v.pos_deleted))) })
   }, [session?.token])
 
+  const h2h = !!(vendor && vendorB && vendor !== vendorB)
+  // Head-to-head: every item both vendors have been bought from, each vendor's latest price side by side.
   useEffect(() => {
+    if (!h2h) { setH2hRows([]); return }
+    let cancelled = false
+    setLoading(true)
+    const load = h2hSource === 'pos'
+      ? fetchVendorComparePos(session?.token, { a: vendor, b: vendorB, search }).then(res => (res.ok ? { ok: true, rows: (res.rows || []).filter(r => r.a.unit_price != null && r.b.unit_price != null) } : res))
+      : fetchVendorPrices(session?.token, { since: from, vendor, search, min: 2 })
+    load.then(res => {
+      if (cancelled) return
+      if (res.ok && h2hSource === 'pos') { setLoading(false); setError(''); setH2hRows(res.rows); return }
+      setLoading(false)
+      if (!res.ok) { setError(res.error || 'Could not load the vendor comparison.'); setH2hRows([]); return }
+      setError('')
+      const pick = (r, id) => (r.vendors || []).find(v => String(v.vendor_pos_id) === id)
+      setH2hRows((res.rows || []).map(r => ({ ...r, a: pick(r, vendor), b: pick(r, vendorB) })).filter(r => r.a && r.b))
+    })
+    return () => { cancelled = true }
+  }, [session?.token, h2h, vendor, vendorB, from, search, h2hSource])
+
+  useEffect(() => {
+    if (h2h) return
     let cancelled = false
     setLoading(true)
     fetchCostChanges(session?.token, { from, to, search, vendor, direction, compare: 'vendors' }).then(res => {
@@ -459,6 +486,14 @@ function VendorComparison({ session }) {
   const vendorName = vendors.find(v => String(v.pos_vendor_id) === vendor)?.name || ''
   const more = rows.filter(r => Number(r.change_unit) >= 0.005).length
   const less = rows.filter(r => Number(r.change_unit) <= -0.005).length
+  const nameB = vendors.find(v => String(v.pos_vendor_id) === vendorB)?.name || 'Vendor B'
+  const aName = vendorName || 'Vendor A'
+  const h2hShown = h2hRows.filter(r => {
+    const d = r.a.unit_price - r.b.unit_price
+    return h2hSide === 'a' ? d <= -0.005 : h2hSide === 'b' ? d >= 0.005 : true
+  })
+  const aCheaper = h2hRows.filter(r => r.a.unit_price - r.b.unit_price <= -0.005).length
+  const bCheaper = h2hRows.filter(r => r.a.unit_price - r.b.unit_price >= 0.005).length
 
   async function downloadPdf() {
     setPdfBusy(true)
@@ -480,17 +515,72 @@ function VendorComparison({ session }) {
             {vendors.map(v => <option key={v.pos_vendor_id} value={String(v.pos_vendor_id)}>{v.name}</option>)}
           </select>
         </label>
+        <label className="drp-field"><span>Compare with</span>
+          <select value={vendorB} onChange={e => setVendorB(e.target.value)}>
+            <option value="">— pick a second vendor —</option>
+            {vendors.filter(v => String(v.pos_vendor_id) !== vendor).map(v => <option key={v.pos_vendor_id} value={String(v.pos_vendor_id)}>{v.name}</option>)}
+          </select>
+        </label>
         <label className="drp-field pc-search"><span>Search</span>
           <input type="search" value={searchText} onChange={e => setSearchText(e.target.value)} placeholder="Invoice #, item, UPC or item code" />
         </label>
         <div className="drp-field"><span>Received</span><DateRangePicker from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t) }} /></div>
-        <div className="pc-chips">
-          {COMPARE_CHIPS.map(([id, label]) => (
-            <button key={id} type="button" className={direction === id ? 'active' : ''} onClick={() => setDirection(id)}>{label}</button>
-          ))}
-        </div>
-        <PdfButton busy={pdfBusy} disabled={loading || !rows.length} onClick={downloadPdf} />
+        {h2h && (
+          <div className="pc-chips" title="Where the prices come from">
+            {[['invoices', 'From invoices'], ['pos', 'Markt POS vendor lists']].map(([id, label]) => (
+              <button key={id} type="button" className={h2hSource === id ? 'active' : ''} onClick={() => setH2hSource(id)}>{label}</button>
+            ))}
+          </div>
+        )}
+        {h2h ? (
+          <div className="pc-chips">
+            {[['all', 'All'], ['a', `${aName} cheaper`], ['b', `${nameB} cheaper`]].map(([id, label]) => (
+              <button key={id} type="button" className={h2hSide === id ? 'active' : ''} onClick={() => setH2hSide(id)}>{label}</button>
+            ))}
+          </div>
+        ) : (
+          <div className="pc-chips">
+            {COMPARE_CHIPS.map(([id, label]) => (
+              <button key={id} type="button" className={direction === id ? 'active' : ''} onClick={() => setDirection(id)}>{label}</button>
+            ))}
+          </div>
+        )}
+        {!h2h && <PdfButton busy={pdfBusy} disabled={loading || !rows.length} onClick={downloadPdf} />}
       </div>
+      {h2h && (
+        <>
+          {!loading && <div className="pc-summary">{h2hRows.length} item{h2hRows.length === 1 ? '' : 's'} {h2hSource === 'pos' ? 'listed by' : 'bought from'} both · <span className="pc-down">{aCheaper} cheaper at {aName}</span> · <span className="pc-down">{bCheaper} cheaper at {nameB}</span> · {h2hSource === 'pos' ? 'cost from each vendor\'s list in Markt POS (no invoices needed), per unit' : 'latest invoice price from each vendor, per unit'}</div>}
+          {error && <div className="inv-alert">{error}</div>}
+          <div className="inv-table-wrap">
+            <table className="inv-table">
+              <thead><tr><th>Item</th><th>{aName}</th><th>{nameB}</th><th>Cheaper</th></tr></thead>
+              <tbody>
+                {loading && <tr><td colSpan="4">Loading…</td></tr>}
+                {!loading && h2hShown.map(r => {
+                  const d = r.a.unit_price - r.b.unit_price
+                  const aWins = d <= -0.005, bWins = d >= 0.005
+                  const cell = (v, win) => (
+                    <td className={win ? 'pc-down' : ''}>
+                      <strong>{money(v.unit_price)} <small className="pc-inline">a unit</small>{v.is_primary && <span className="pc-primary" title="Primary vendor for this item in Markt POS">PRIMARY</span>}</strong>
+                      <small>{v.case_cost != null ? `${money(v.case_cost)} / case of ${qty(v.case_count)}` : 'Markt POS vendor list'}</small>
+                      {v.invoice_number ? <small>#{v.invoice_number} · {dateUS(v.received_date)}</small> : (v.vendor_code ? <small>vendor code {v.vendor_code}</small> : null)}
+                    </td>
+                  )
+                  return (
+                    <tr key={r.product_upc}>
+                      <td><ItemLink upc={r.product_upc}>{r.description || '—'}</ItemLink><small>{[r.item_code, r.product_upc, r.department].filter(Boolean).join(' · ')}</small></td>
+                      {cell(r.a, aWins)}{cell(r.b, bWins)}
+                      <td>{aWins || bWins ? <><strong>{aWins ? aName : nameB}</strong><small>by {money(Math.abs(d))} a unit{(() => { const lo = Math.min(r.a.unit_price, r.b.unit_price); return lo > 0 ? ` (${(Math.abs(d) / lo * 100).toFixed(1)}%)` : '' })()}</small></> : 'Same price'}</td>
+                    </tr>
+                  )
+                })}
+                {!loading && !h2hShown.length && <tr><td colSpan="4">{h2hRows.length ? 'Nothing for this filter.' : 'No item has been received from both of these vendors yet.'}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {!h2h && <>
       {!loading && rows.length > 0 && <div className="pc-summary">{rows.length} item{rows.length === 1 ? '' : 's'} · <span className="pc-up">{more} cost more</span> · <span className="pc-down">{less} cost less</span> than the other vendor</div>}
       {error && <div className="inv-alert">{error}</div>}
       <div className="inv-table-wrap">
@@ -520,6 +610,7 @@ function VendorComparison({ session }) {
           </tbody>
         </table>
       </div>
+      </>}
     </div>
   )
 }
@@ -537,11 +628,16 @@ function PosPriceHistory({ session }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [pdfBusy, setPdfBusy] = useState(false)
+  const [invoice, setInvoice] = useState('')
+  const [invoiceList, setInvoiceList] = useState([])
+  useEffect(() => {
+    fetchReceivingInvoices(session?.token).then(r => { if (r.ok) setInvoiceList((r.invoices || []).filter(i => !i.deleted_at)) })
+  }, [session?.token])
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    fetchPriceChanges(session?.token, { from, to: to || (from ? from : ''), search, kind }).then(res => {
+    fetchPriceChanges(session?.token, { from, to: to || (from ? from : ''), search, kind, invoiceId: invoice }).then(res => {
       if (cancelled) return
       setLoading(false)
       if (!res.ok) { setError(res.error || 'Could not load price changes.'); setRows([]); return }
@@ -550,7 +646,7 @@ function PosPriceHistory({ session }) {
       setSince(res.trackingSince)
     })
     return () => { cancelled = true }
-  }, [session?.token, from, to, search, kind])
+  }, [session?.token, from, to, search, kind, invoice])
 
   async function downloadPdf() {
     setPdfBusy(true)
@@ -568,6 +664,12 @@ function PosPriceHistory({ session }) {
       <div className="pc-toolbar">
         <label className="drp-field pc-search"><span>Search</span>
           <input type="search" value={searchText} onChange={e => setSearchText(e.target.value)} placeholder="Item, UPC or item code" />
+        </label>
+        <label className="drp-field"><span>Invoice #</span>
+          <select value={invoice} onChange={e => setInvoice(e.target.value)}>
+            <option value="">All invoices</option>
+            {invoiceList.map(i => <option key={i.id} value={String(i.id)}>#{i.invoice_number || '—'} · {dateUS(i.receiving_date)} · {i.vendor_name || 'Vendor'}</option>)}
+          </select>
         </label>
         <div className="drp-field"><span>Dates</span><DateRangePicker from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t) }} /></div>
         <div className="pc-chips">

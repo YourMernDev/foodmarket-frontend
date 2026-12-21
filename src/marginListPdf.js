@@ -300,7 +300,7 @@ export { text as pdfText, money as pdfMoney, percent as pdfPercent, dateUS as pd
 
 // ── Margin List / Low Margin List for one invoice ──────────────────────────────
 // mode 'low' = Low Margin List: only lines under `threshold`, low-margin columns.
-export async function buildMarginListPdf({ invoice, lines: allLines, logo, mode = 'all', threshold = LOW_MARGIN_THRESHOLD }) {
+export async function buildMarginListPdf({ invoice, lines: allLines, logo, mode = 'all', threshold }) {
   const low = mode === 'low'
   const lines = low ? (allLines || []).filter(l => isLowMarginLine(l, threshold)) : (allLines || [])
   const title = low ? 'Low Margin List' : 'Margin List'
@@ -311,7 +311,7 @@ export async function buildMarginListPdf({ invoice, lines: allLines, logo, mode 
     heading: vendor,
     details: [`Invoice #${invoiceNo}`, `Receiving Date: ${dateUS(invoice.receiving_date)}`],
     rightNote: low
-      ? `${lines.length} of ${(allLines || []).length} items under ${threshold}% margin`
+      ? `${lines.length} of ${(allLines || []).length} items under their low-margin line (${LOW_MARGIN_THRESHOLD}%, dairy 25%)`
       : `${lines.length} item${lines.length === 1 ? '' : 's'}`,
     hint: (low ? 'Write the new retail in NEW PRICE, then change it in Markt POS.  ' : '')
       + 'LAST COST = unit cost on the previous invoice (red unit cost = higher than last time). RETAIL lists Markt POS price changes from 10 days before this invoice until now.',
@@ -319,7 +319,7 @@ export async function buildMarginListPdf({ invoice, lines: allLines, logo, mode 
     columns: low ? LOW_COLUMNS : COLUMNS,
     rows: lines,
     logo,
-    emptyText: low ? `No items under ${threshold}% margin on this invoice.` : 'No line items on this invoice.',
+    emptyText: low ? `No low-margin items on this invoice.` : 'No line items on this invoice.',
     docTitle: `${title} - ${vendor} - Invoice ${invoiceNo}`,
     filename: `${low ? 'Low-Margin-List' : 'Margin-List'}_${filenamePart(invoice.vendor_name)}_INV-${filenamePart(invoice.invoice_number)}_${new Date().toISOString().slice(0, 10)}.pdf`,
   })

@@ -6,7 +6,8 @@
 // "Review changes" asks the server for a preview (nothing saved), then "Save correction".
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchReceivingCorrections, correctReceivingInvoice, fetchInventoryProducts } from '../api.js'
+import { fetchReceivingCorrections, correctReceivingInvoice, fetchInventoryProducts, fetchReceivingInvoice } from '../api.js'
+import { BACK_END_BASE } from '../frontEnd.js'
 
 // Same list as staff-api/receiving-fees.php (RECEIVING_FEE_TYPES).
 const FEE_TYPES = [
@@ -16,6 +17,15 @@ const FEE_TYPES = [
   ['tax', 'Tax'],
   ['discount', 'Discount / credit'],
   ['other', 'Other'],
+]
+// Reopen: what happened to this item (saved in the line's issue_type). Same list as Receive Invoice.
+const REOPEN_ACTIONS = [
+  ['Damage', 'Damaged'],
+  ['Expired', 'Expired'],
+  ['Partial damage', 'Partial damage'],
+  ['Missing', 'Missing (charged, not delivered)'],
+  ['Returned', 'Returned to vendor'],
+  ['Not ordered', 'Received, not ordered'],
 ]
 const money = v => (v == null || v === '' ? '—' : `$${Number(v).toFixed(2)}`)
 const numStr = v => (v == null ? '' : String(Number(v)))
@@ -28,6 +38,7 @@ function toLine(l, info) {
     key: `l${l.id}`, id: l.id, product_upc: l.product_upc || '', description: l.description || '',
     cases_received: numStr(l.cases_received), free_cases: numStr(l.free_cases || 0), case_count: numStr(l.case_count || 1),
     case_cost: numStr(l.case_cost), damage_units: numStr(l.damage_units || 0),
+    issue_type: l.issue_type || '', line_note: l.notes === 'Added by invoice correction' ? '' : (l.notes || ''),
     remove: false, locked: !!i.posDone, refs: i.refs || [], orig: l,
   }
 }
@@ -65,7 +76,7 @@ function ProductPicker({ token, onPick, onCancel, label = 'Find a product' }) {
   )
 }
 
-export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
+export default function InvoiceCorrect({ token, detail, onClose, onSaved, reopen = false, page = false }) {
   const inv = detail.invoice
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -118,6 +129,7 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
         cases_received: l.cases_received === '' ? 0 : Number(l.cases_received), free_cases: l.free_cases === '' ? 0 : Number(l.free_cases),
         case_count: l.case_count === '' ? 1 : Number(l.case_count), case_cost: l.case_cost === '' ? 0 : Number(l.case_cost),
         damage_units: l.damage_units === '' ? 0 : Number(l.damage_units), remove: l.remove || undefined,
+        ...(reopen ? { issue_type: l.issue_type || '', line_note: l.line_note || '' } : {}),
       })),
       fees: fees.filter(f => f.amount !== '').map(f => ({ fee_type: f.fee_type, amount: Number(f.amount), note: f.note })),
       total_on_invoice: totalOnInvoice === '' ? null : Number(totalOnInvoice),
@@ -145,12 +157,11 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
   }
 
   const t = preview?.totals
-  return createPortal(
-    <div className="pe-cf-back ic-back" role="dialog" aria-modal="true" aria-label="Correct invoice">
-      <div className="ic">
+  const box = (
+      <div className={`ic${page ? ' ic-page' : ''}`}>
         <div className="ic-head">
           <div>
-            <strong>✎ Correct invoice #{inv.invoice_number}</strong>
+            <strong>{reopen ? '↩ Reopen invoice' : '✎ Correct invoice'} #{inv.invoice_number}</strong>
             <small>{inv.vendor_name || 'No vendor'}{inv.receiving_date ? ` · received ${String(inv.receiving_date).slice(0, 10)}` : ''}</small>
           </div>
           <button type="button" className="ic-x" onClick={onClose} aria-label="Close">×</button>
@@ -161,18 +172,19 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
           {!loading && !loadError && !preview && (
             <>
               <p className="ic-intro">
+                {reopen && <><b>Reopened.</b> Everything is filled in as it was received. Change anything, and set an <b>Action</b> on items that came back wrong or were returned. </>}
                 Fix what was typed wrong. Lines marked <b>🔒 In Markt POS</b> were already entered there, so only the <b>difference</b> goes
                 to the POS Entry sheet (e.g. 10 → 12 cases = QOH +2). Retail prices are never changed.
               </p>
-              <div className="ic-section">Items</div>
-              {lines.map(l => {
+              <div className="ic-section">Items ({lines.length})</div>
+              {lines.map((l, idx) => {
                 const units = ((Number(l.cases_received) || 0) + (Number(l.free_cases) || 0)) * (Number(l.case_count) || 0)
                 const canDelete = !l.locked && !l.refs.length
                 return (
                   <div key={l.key} className={`ic-line${l.remove ? ' is-removed' : ''}${!l.id ? ' is-new' : ''}`}>
                     <div className="ic-line-head">
                       <div>
-                        <strong>{l.description || '—'}</strong>
+                        <strong><span className="ic-num">{idx + 1}</span>{l.description || '—'}</strong>
                         <small>
                           {l.product_upc || 'no product'}
                           {!l.id && <span className="ic-tag ic-tag-new">new line</span>}
@@ -201,8 +213,23 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
                         <label>Free cases<input inputMode="decimal" value={l.free_cases} onChange={e => setLine(l.key, { free_cases: e.target.value })} /></label>
                         <label>Units / case<input inputMode="decimal" value={l.case_count} onChange={e => setLine(l.key, { case_count: e.target.value })} /></label>
                         <label>Case cost<input inputMode="decimal" value={l.case_cost} onChange={e => setLine(l.key, { case_cost: e.target.value })} /></label>
-                        <label>Damaged units<input inputMode="decimal" value={l.damage_units} onChange={e => setLine(l.key, { damage_units: e.target.value })} /></label>
+                        {!reopen && <label>Damaged units<input inputMode="decimal" value={l.damage_units} onChange={e => setLine(l.key, { damage_units: e.target.value })} /></label>}
                         <div className="ic-calc"><small>Units</small><b>{Number.isFinite(units) ? Math.round(units * 1000) / 1000 : '—'}</b></div>
+                      </div>
+                    )}
+                    {!l.remove && reopen && (
+                      <div className="ic-actions">
+                        <label>Action
+                          <select value={l.issue_type} onChange={e => setLine(l.key, { issue_type: e.target.value, damage_units: e.target.value === '' || e.target.value === 'Not ordered' ? '0' : l.damage_units })}>
+                            <option value="">No issue</option>
+                            {REOPEN_ACTIONS.map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
+                          </select>
+                        </label>
+                        {l.issue_type !== '' && l.issue_type !== 'Not ordered' && (
+                          <label>Units<input inputMode="decimal" value={l.damage_units} onChange={e => setLine(l.key, { damage_units: e.target.value })} /></label>
+                        )}
+                        {l.issue_type !== '' && l.issue_type !== 'Not ordered' && l.issue_type !== 'Missing' && <div className="ic-muted ic-actions-hint">Goes to Daily Return: keep it or send it back. The invoice amount stays the same until a vendor credit is made.</div>}
+                        <label className="ic-actions-note">Note<input value={l.line_note} maxLength={255} onChange={e => setLine(l.key, { line_note: e.target.value })} placeholder="note for this line" /></label>
                       </div>
                     )}
                     {l.orig && !l.remove && (
@@ -275,20 +302,70 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved }) {
         <div className="ic-foot">
           {preview ? (
             <>
+              {reason.trim().length < 3 && <span className="ic-foot-hint">Type why above to turn on Save →</span>}
               <button type="button" className="inv-btn" disabled={busy} onClick={() => setPreview(null)}>← Back to editing</button>
-              <button type="button" className="inv-btn primary" disabled={busy || reason.trim().length < 3} onClick={save}>{busy ? 'Saving…' : 'Save correction'}</button>
+              <button type="button" className="inv-btn primary" disabled={busy || reason.trim().length < 3} onClick={save}>{busy ? 'Saving…' : (reopen ? 'Save reopened invoice' : 'Save correction')}</button>
             </>
           ) : (
             <>
               <button type="button" className="inv-btn" disabled={busy} onClick={onClose}>Cancel</button>
-              <button type="button" className="inv-btn primary" disabled={busy || loading || !!loadError} onClick={review}>{busy ? 'Checking…' : 'Review changes'}</button>
+              <button type="button" className="inv-btn primary" disabled={busy || loading || !!loadError} onClick={review}>{busy ? 'Checking…' : 'Next: review & save →'}</button>
             </>
           )}
         </div>
       </div>
-    </div>,
+  )
+  if (page) return <div className="ic-pagewrap">{box}</div>
+  return createPortal(
+    <div className="pe-cf-back ic-back" role="dialog" aria-modal="true" aria-label="Correct invoice">{box}</div>,
     document.body
   )
+}
+
+// Reopen invoice opens in its own browser tab (/reopen-invoice/<invoice id>), like POS Entry.
+// Opened with window.open so the new tab copies this tab's sign-in. Returns false if the
+// browser blocked the tab: the caller then shows the pop-up instead.
+export const REOPEN_PAGE_RE = new RegExp(`^${BACK_END_BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/reopen-invoice/(\\d+)/?$`)
+export function openReopenInvoiceTab(invoiceId) {
+  const tab = window.open(`${BACK_END_BASE}/reopen-invoice/${encodeURIComponent(invoiceId)}`, '_blank')
+  return !!tab
+}
+
+// The full-page version for that tab (App.jsx renders it instead of the Dashboard).
+export function ReopenInvoicePage({ session }) {
+  const invoiceId = Number((window.location.pathname.match(REOPEN_PAGE_RE) || [])[1] || 0)
+  const [detail, setDetail] = useState(null)
+  const [error, setError] = useState('')
+  const [done, setDone] = useState('')
+  useEffect(() => { document.title = 'Reopen invoice · Staff Portal' }, [])
+  useEffect(() => {
+    let stop = false
+    fetchReceivingInvoice(session.token, invoiceId).then(r => {
+      if (stop) return
+      if (r.ok) setDetail(r); else setError(r.error || 'Could not load the invoice')
+    })
+    return () => { stop = true }
+  }, [session.token, invoiceId])
+  function close() {
+    window.close()
+    // Tabs not opened by the portal can't close themselves: go back to Inventory.
+    setTimeout(() => { if (!window.closed) window.location.href = `${BACK_END_BASE}/inventory` }, 150)
+  }
+  if (error) return <div className="ic-pagewrap"><div className="doc-upload-error">{error}</div><button type="button" className="inv-btn" onClick={close}>Close</button></div>
+  if (!detail) return <div className="ic-pagewrap"><div className="ic-muted">Loading…</div></div>
+  if (done) return (
+    <div className="ic-pagewrap"><div className="ic ic-page ic-done">
+      <div className="ic-body"><div className="ic-saved">{done}</div></div>
+      <div className="ic-foot"><button type="button" className="inv-btn primary" onClick={close}>Close this page</button></div>
+    </div></div>
+  )
+  return <InvoiceCorrect page reopen token={session.token} detail={detail} onClose={close}
+    onSaved={r => {
+      const posTodo = (r.pos || []).some(p => !/new line|nothing to change/.test(p))
+      const msg = `Invoice reopened and saved.${posTodo ? ' Markt POS has a correction to do on the POS Entry sheet.' : ''}${r.finance ? ` ${r.finance}` : ''}`
+      try { localStorage.setItem('orv_invoice_reopened', JSON.stringify({ id: invoiceId, at: Date.now(), msg })) } catch {}
+      setDone(msg)
+    }} />
 }
 
 // Correction history, shown in the invoice drawer.

@@ -28,6 +28,9 @@ function fieldForCount(type, key) {
   return type === 'opening' ? `opening_${key}` : key
 }
 
+// Opening count may differ from yesterday's closing by this much before staff must call a manager
+const OPENING_MISMATCH_LIMIT = 5
+
 function hasOpeningCount(sheet) {
   return sheet?.opening_cash_total !== null && sheet?.opening_cash_total !== undefined
 }
@@ -354,6 +357,8 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
   const [depositInput, setDepositInput]   = useState(sheet?.deposit ?? '')
   const [notesInput, setNotesInput]       = useState(sheet?.notes ?? '')
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [savedAt, setSavedAt] = useState(null)
 
   // Sync when sheet changes
   useEffect(() => {
@@ -390,19 +395,29 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
   // Opening balance alert
   const openingAlert = openingCountEnabled && openingDiff !== null && Math.abs(openingDiff) > 0.01
 
-  async function saveField(field, value) {
-    if (!sheet?.id) return
-    setSaving(true)
-    await updateBalanceSheet(token, sheet.id, { [field]: value === '' ? null : Number(value) })
-    onUpdated()
-    setSaving(false)
-  }
+  const fromPos = sheet.expected_source === 'pos'
+  const toNum = v => (v === '' || v === null || v === undefined ? null : Number(v))
+  const dirty =
+    (!fromPos && toNum(expectedInput) !== toNum(sheet.expected_cash)) ||
+    toNum(depositInput) !== toNum(sheet.deposit) ||
+    (notesInput || '') !== (sheet.notes || '')
 
-  async function saveNotes() {
-    if (!sheet?.id) return
+  // One Save button for everything editable on the card (no silent save on click-out)
+  async function saveCard() {
+    if (!sheet?.id || saving || !dirty) return
     setSaving(true)
-    await updateBalanceSheet(token, sheet.id, { notes: notesInput })
-    onUpdated()
+    setSaveError('')
+    const updates = {}
+    if (!fromPos && toNum(expectedInput) !== toNum(sheet.expected_cash)) updates.expected_cash = toNum(expectedInput)
+    if (toNum(depositInput) !== toNum(sheet.deposit)) updates.deposit = toNum(depositInput)
+    if ((notesInput || '') !== (sheet.notes || '')) updates.notes = notesInput
+    const res = await updateBalanceSheet(token, sheet.id, updates)
+    if (res?.ok === false || res?.error) {
+      setSaveError(res?.error || 'Could not save. Try again.')
+    } else {
+      setSavedAt(new Date())
+      await onUpdated()
+    }
     setSaving(false)
   }
 
@@ -455,7 +470,7 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
           <span className="bs-field-sub">{sheet.submitted_at ? `Submitted ${new Date(sheet.submitted_at.replace(' ', 'T') + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', })}` : ''}</span>
         </div>
 
-        {!readOnly && access.has('balanceSheet.enterExpected') ? (
+        {!fromPos && !readOnly && access.has('balanceSheet.enterExpected') ? (
           <div className="bs-card-field">
             <span className="bs-field-label">Expected Closing Cash</span>
             <div className="bs-inline-input">
@@ -466,16 +481,17 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
                 min="0"
                 value={expectedInput}
                 onChange={e => setExpectedInput(e.target.value)}
-                onBlur={() => saveField('expected_cash', expectedInput)}
                 placeholder="0.00"
                 disabled={saving}
               />
             </div>
+            <span className="bs-field-sub">{sheet.expected_source === 'manual' ? 'Entered by hand. Clear and save to use the POS.' : 'POS not available. Enter by hand.'}</span>
           </div>
         ) : (
           <div className="bs-card-field">
             <span className="bs-field-label">Expected Closing Cash</span>
             <span className="bs-field-value">{fmt(sheet.expected_cash)}</span>
+            <span className="bs-field-sub">{fromPos ? 'From POS' : ''}</span>
           </div>
         )}
 
@@ -495,7 +511,6 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
                 min="0"
                 value={depositInput}
                 onChange={e => setDepositInput(e.target.value)}
-                onBlur={() => saveField('deposit', depositInput)}
                 placeholder="0.00"
                 disabled={saving}
               />
@@ -509,8 +524,9 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
         )}
 
         <div className="bs-card-field">
-          <span className="bs-field-label">Closing Balance</span>
+          <span className="bs-field-label">Left In Drawer</span>
           <span className="bs-field-value bs-closing">{closingSubmitted ? fmt(closing) : '---'}</span>
+          <span className="bs-field-sub">Count minus deposit</span>
         </div>
 
         <div className="bs-card-field">
@@ -526,9 +542,19 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
             placeholder="Notes (e.g. $20 fake bill, short on Reg 2…)"
             value={notesInput}
             onChange={e => setNotesInput(e.target.value)}
-            onBlur={saveNotes}
             disabled={saving}
           />
+        </div>
+      )}
+      {(!readOnly && (access.has('balanceSheet.enterDeposit') || (!fromPos && access.has('balanceSheet.enterExpected')))) && (
+        <div className="bs-save-row">
+          <button className="bs-submit-btn" onClick={saveCard} disabled={saving || !dirty}>
+            {saving ? 'Saving...' : 'Save'}
+          </button>
+          {saveError && <div className="bs-submit-error">{saveError}</div>}
+          {!saveError && !dirty && savedAt && (
+            <div className="bs-saved-note">✓ Saved {savedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+          )}
         </div>
       )}
 
@@ -540,7 +566,7 @@ function StationCard({ sheet, station, access, token, settings, onUpdated, readO
 }
 
 // ─── Count Entry Form ─────────────────────────────────────────────────────────
-function CountEntry({ station, existingSheet, token, session, config, sheetDate, countType = 'closing', onSubmitted }) {
+function CountEntry({ station, existingSheet, token, session, config, access, sheetDate, countType = 'closing', onSubmitted }) {
   const [counts, setCounts] = useState(() =>
     existingSheet
       ? Object.fromEntries(DENOMINATIONS.map(d => [d.key, existingSheet[fieldForCount(countType, d.key)] || '']))
@@ -550,6 +576,33 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
   const [submitted, setSubmitted] = useState(countType === 'opening' ? hasOpeningCount(existingSheet) : hasClosingCount(existingSheet))
   const [error, setError] = useState('')
   const [countNotes, setCountNotes] = useState(existingSheet?.count_notes || '')
+  const [submitConfirm, setSubmitConfirm] = useState(false)
+  const [mismatch, setMismatch] = useState(null)
+  const mismatchModal = mismatch && (
+    <div className="cm-backdrop" onClick={() => setMismatch(null)}>
+      <div className="cm-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 360, textAlign: 'center' }}>
+        <div style={{ fontSize: 34, marginBottom: 4 }}>⚠️</div>
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>This count does not match</div>
+        {access?.has('balanceSheet.viewOpeningExpected') ? (
+          <div style={{ fontSize: 14, marginBottom: 10 }}>
+            Yesterday's closing was <strong>{fmt(mismatch.expected)}</strong>, but you counted <strong>{fmt(mismatch.counted)}</strong>
+            {' '}(<strong>{mismatch.diff > 0 ? '+' : '−'}{fmt(Math.abs(mismatch.diff))}</strong> {mismatch.diff > 0 ? 'over' : 'short'}).
+          </div>
+        ) : (
+          <div style={{ fontSize: 14, marginBottom: 10 }}>
+            This opening count is off from what was left in the register yesterday.
+          </div>
+        )}
+        <div style={{ fontSize: 14, color: 'var(--text2)', marginBottom: 24 }}>
+          Please recount, and if it is still off, call your manager and let them know.
+        </div>
+        <div className="cm-actions">
+          <button className="cm-btn-confirm" onClick={() => setMismatch(null)}>OK, I understand</button>
+        </div>
+      </div>
+    </div>
+  )
+  const [replacing, setReplacing] = useState(false) // true only after a deliberate Recount
   // Global topbar Save All Changes submits this count if amounts were entered
   const hasEnteredCounts = !submitted && !saving && Object.values(counts).some(v => String(v).trim() !== '')
   useRegisterGlobalSave(hasEnteredCounts, () => handleSubmit())
@@ -578,7 +631,15 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
     setCounts(prev => ({ ...prev, [key]: val.replace(/[^0-9]/g, '') }))
   }
 
-  async function handleSubmit() {
+  // Step 1: ask the user to confirm which register/count they are submitting
+  function handleSubmit() {
+    if (saving || submitted) return
+    setError('')
+    setSubmitConfirm(true)
+  }
+
+  async function doSubmit() {
+    setSubmitConfirm(false)
     setSaving(true)
     setError('')
     const deptId = session?.employee?.departmentId || station.departmentId || ''
@@ -592,12 +653,21 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
       department_name: deptObj?.name || '',
       ...Object.fromEntries(DENOMINATIONS.map(d => [d.key, parseInt(counts[d.key] || 0)])),
       count_notes: countNotes,
+      replace: replacing,
     }
     const result = await submitBalanceSheet(token, payload)
     setSaving(false)
     if (!result?.ok) {
       setError(result?.error || result?.message || 'Could not save this count to the database.')
+      // Someone already submitted this count: reload so the saved one shows
+      if (result?.already_counted) await onSubmitted()
       return
+    }
+    setReplacing(false)
+    // Opening should equal what was left yesterday: warn if off by more than the limit
+    if (countType === 'opening' && result.opening_difference !== null && result.opening_difference !== undefined
+        && Math.abs(Number(result.opening_difference)) > OPENING_MISMATCH_LIMIT) {
+      setMismatch({ diff: Number(result.opening_difference), expected: result.opening_expected, counted: result.opening_cash_total })
     }
     await onSubmitted()
   }
@@ -610,6 +680,7 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
 
   function confirmRecount() {
     setRecountConfirm(false)
+    setReplacing(true)
     setSubmitted(false)
   }
 
@@ -650,6 +721,7 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
         )}
         {savedNotes && <div className="bs-submitted-notes"><strong>Notes:</strong> {savedNotes}</div>}
         <button className="bs-recount-btn" onClick={handleRecount}>Recount {countLabel}</button>
+        {mismatchModal}
         {recountConfirm && (
           <div className="cm-backdrop" onClick={() => setRecountConfirm(false)}>
             <div className="cm-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 340, textAlign: 'center' }}>
@@ -758,6 +830,24 @@ function CountEntry({ station, existingSheet, token, session, config, sheetDate,
           {saving ? 'Submitting...' : `Submit ${countLabel} Count - ${fmt(total)}`}
         </button>
         {error && <div className="bs-submit-error">{error}</div>}
+        {mismatchModal}
+        {submitConfirm && (
+          <div className="cm-backdrop" onClick={() => setSubmitConfirm(false)}>
+            <div className="cm-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 340, textAlign: 'center' }}>
+              <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 8 }}>Submit {countLabel} count?</div>
+              <div style={{ fontSize: 15, marginBottom: 6 }}>
+                <strong>{station.name}</strong> — <strong>{fmt(total)}</strong>
+              </div>
+              <div style={{ fontSize: 14, color: 'var(--text2)', marginBottom: 24 }}>
+                Make sure this is the register you counted.
+              </div>
+              <div className="cm-actions">
+                <button className="cm-btn-cancel" onClick={() => setSubmitConfirm(false)}>Go back</button>
+                <button className="cm-btn-confirm" onClick={doSubmit}>Yes, submit</button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
   )
 }
@@ -962,6 +1052,7 @@ export default function BalanceSheetTab({ config, session, token, access }) {
                     token={token}
                     session={session}
                     config={config}
+                    access={access}
                     sheetDate={selectedDate}
                     countType="opening"
                     onSubmitted={() => loadSheets(fromDate, selectedDate)}
@@ -981,6 +1072,7 @@ export default function BalanceSheetTab({ config, session, token, access }) {
                   token={token}
                   session={session}
                   config={config}
+                  access={access}
                   sheetDate={selectedDate}
                   countType="closing"
                   onSubmitted={() => loadSheets(fromDate, selectedDate)}

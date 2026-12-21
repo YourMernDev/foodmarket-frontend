@@ -1,14 +1,16 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchReceivingInvoices, fetchReceivingInvoice, uploadReceivingFile, updateReceivingInvoice, markReceivingAwaiting, checkDeleteReceivingInvoice, deleteReceivingInvoice, binReceivingInvoice, restoreReceivingInvoice, updateExpirationRecord, API_BASE } from '../api.js'
+import { buildXlsx, downloadBlob } from '../xlsxExport.js'
+import { fetchReceivingInvoices, fetchReceivingInvoice, uploadReceivingFile, deleteReceivingFile, updateReceivingInvoice, markReceivingAwaiting, checkDeleteReceivingInvoice, deleteReceivingInvoice, binReceivingInvoice, restoreReceivingInvoice, updateExpirationRecord, API_BASE } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
+import DateRangePicker from './DateRangePicker.jsx'
 import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUploadDialog.jsx'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import ReceivingImportModal from './ReceivingImportModal.jsx'
 import ItemLinkModal from './ItemLinkModal.jsx'
 import ReceivingVerify from './ReceivingVerify.jsx'
 import PosEntrySheet, { openPosEntryTab } from './PosEntrySheet.jsx'
-import InvoiceCorrect, { CorrectionHistory } from './InvoiceCorrect.jsx'
+import InvoiceCorrect, { CorrectionHistory, openReopenInvoiceTab } from './InvoiceCorrect.jsx'
 import { prepareDocumentFile, DOCUMENT_UPLOAD_HINT } from '../documentUpload.js'
 import { openMarginListPdf, isLowMarginLine, LOW_MARGIN_THRESHOLD } from '../marginListOpen.js'
 import { PAYMENT_METHODS } from '../paymentTerms.js'
@@ -149,6 +151,16 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
+  const [itemSearch, setItemSearch] = useState('')
+  const [itemQuery, setItemQuery] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setItemQuery(itemSearch.trim()), 300)
+    return () => clearTimeout(t)
+  }, [itemSearch])
+  const [vendorFilter, setVendorFilter] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [vendorNames, setVendorNames] = useState([]) // every vendor seen, so the dropdown keeps its options while filtered
   const [binView, setBinView] = useState(false)   // Recycle Bin
   const [binConfirm, setBinConfirm] = useState(false)
   const [binBusy, setBinBusy] = useState(false)
@@ -166,6 +178,7 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   const [preparingDoc, setPreparingDoc] = useState(false)
   const [pendingDoc, setPendingDoc] = useState(null)
   const [docError, setDocError] = useState('')
+  const [removeDoc, setRemoveDoc] = useState(null)
   const [savingEdit, setSavingEdit] = useState(false)
   // Invoice Detail Drawer draft state — edits land here only. Nothing is
   // written to the server until Save is clicked (see saveDraft below).
@@ -187,11 +200,15 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
 
   const load = useCallback(async () => {
     setLoading(true)
-    const res = await fetchReceivingInvoices(token, { search: query, invoice_status: statusFilter, delivery: deliveryFilter, bin: binView })
-    if (res.ok) { setInvoices(res.invoices || []); setError('') }
+    const res = await fetchReceivingInvoices(token, { search: query, invoice_status: statusFilter, delivery: deliveryFilter, bin: binView, vendor: vendorFilter, date_from: dateFrom, date_to: dateTo, item: itemQuery })
+    if (res.ok) {
+      setInvoices(res.invoices || [])
+      setVendorNames(prev => [...new Set([...prev, ...(res.invoices || []).map(i => i.vendor_name).filter(Boolean)])].sort((a, b) => a.localeCompare(b)))
+      setError('')
+    }
     else setError(res.error || 'Could not load invoices')
     setLoading(false)
-  }, [token, query, statusFilter, deliveryFilter, binView])
+  }, [token, query, itemQuery, statusFilter, deliveryFilter, binView, vendorFilter, dateFrom, dateTo])
 
   useEffect(() => { load() }, [load])
 
@@ -217,6 +234,24 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
     if (res.ok) setDetail(res)
   }
 
+  // Reopen invoice runs in its own tab: when it saves there, refresh this one.
+  useEffect(() => {
+    const onStorage = e => {
+      if (e.key !== 'orv_invoice_reopened' || !e.newValue) return
+      let d = null
+      try { d = JSON.parse(e.newValue) } catch {}
+      if (!d) return
+      if (Number(d.id) === Number(selectedId)) {
+        setCorrectVersion(v => v + 1)
+        setCorrectedMsg(d.msg || 'Invoice reopened and saved.')
+        refreshDetailFiles()
+      }
+      load()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }) // eslint-disable-line react-hooks/exhaustive-deps
+
   async function onPickDocument(file) {
     if (!file || !selectedId) return
     setDocError('')
@@ -239,6 +274,16 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
     } else {
       setDocError(res.error || 'Upload failed. Please try again.')
     }
+  }
+
+  async function confirmRemoveDocument() {
+    const doc = removeDoc
+    setRemoveDoc(null)
+    if (!doc || !selectedId) return
+    setDocError('')
+    const res = await deleteReceivingFile(token, selectedId, doc.id)
+    if (res.ok) refreshDetailFiles()
+    else setDocError(res.error || 'Could not remove the document.')
   }
 
   function cancelDocument() {
@@ -360,6 +405,34 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
     setMarginPdfBusy(false)
   }
 
+  // Excel copy of every item on the open invoice (last-saved data).
+  function downloadInvoiceExcel() {
+    if (!detail?.invoice) return
+    const inv = detail.invoice
+    const n = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+    const head = ['UPC', 'Description', 'Cases', 'Free cases', 'Units per case', 'Total units', 'Case cost', 'Unit cost', 'Line total', 'Retail', 'Margin %', 'QOH at receiving', 'Counted cases', 'Issue', 'Damaged units', 'Notes'].map(v => ({ v, bold: true }))
+    const lines = (detail.lines || []).map(l => [
+      l.product_upc ? String(l.product_upc) : '', l.description || '',
+      n(l.cases_received), n(l.free_cases), n(l.case_count), n(l.units_received),
+      n(l.case_cost), n(l.cost_per_unit),
+      n(l.cost_per_unit) != null && n(l.units_received) != null ? Math.round(n(l.cost_per_unit) * n(l.units_received) * 100) / 100 : null,
+      n(l.retail_price), n(l.margin_pct) != null ? Math.round(n(l.margin_pct) * 10) / 10 : null,
+      n(l.qoh_before), n(l.verified_cases), l.issue_type || '', n(l.damage_units), l.notes || '',
+    ])
+    const rows = [
+      [{ v: `Invoice #${inv.invoice_number || ''}`, bold: true }],
+      ['Vendor', inv.vendor_name || ''],
+      ['Received', inv.received_date || inv.invoice_date || ''],
+      ['Net payable', n(inv.net_payable)],
+      [],
+      head,
+      ...lines,
+    ]
+    const safe = s => String(s || '').replace(/[^\w.-]+/g, '_')
+    downloadBlob(buildXlsx(rows, { sheetName: `Invoice ${inv.invoice_number || ''}`, widths: [16, 40, 8, 10, 12, 12, 11, 11, 11, 10, 10, 14, 13, 14, 13, 30] }),
+      `invoice-${safe(inv.invoice_number)}-${safe(inv.vendor_name)}.xlsx`)
+  }
+
   const hasCounts = (detail?.lines || []).some(l => l.verified_cases != null)
 
   async function markAwaiting() {
@@ -385,6 +458,11 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   const trackerColumns = useTableColumns('inventory-invoice-tracker', [
     { id: 'number', label: 'Invoice #', locked: true, render: inv => <span className="inv-tr-number">{inv.invoice_number || '—'}</span> },
     { id: 'vendor', label: 'Vendor', render: inv => inv.vendor_name || '—' },
+    ...(itemQuery ? [{ id: 'matched', label: 'Matching items', render: inv => <span title={inv.matched_items || ''}>{inv.matched_items || '—'}</span> }] : []),
+    { id: 'received', label: 'Received', render: inv => inv.receiving_date || inv.invoice_date || '—' },
+    { id: 'invdate', label: 'Invoice date', render: inv => inv.invoice_date || '—' },
+    { id: 'items', label: 'Items', align: 'right', render: inv => inv.item_count ?? '—' },
+    { id: 'by', label: 'Received by', render: inv => inv.created_by || '—' },
     { id: 'status', label: 'Status', render: inv => <span className={`inv-status-pill ${statusClass(inv.invoice_status)}`}>{inv.invoice_status || 'Received'}</span> },
     { id: 'delivery', label: 'Delivery', render: inv => deliveryPill(inv) || <span className="rv-pill-none">—</span> },
     { id: 'assigned', label: 'Assigned', render: inv => inv.assigned_to || '—' },
@@ -456,7 +534,24 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
       )}
 
       <div className="inv-tracker-toolbar">
-        <input className="inv-input" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search invoice number or vendor…" />
+        <label className="inv-tb-field inv-tb-search"><span>Search</span>
+          <input className="inv-input" value={search} onChange={e => setSearch(e.target.value)} placeholder="Invoice #, vendor…" />
+        </label>
+        <label className="inv-tb-field inv-tb-search"><span>Search item</span>
+          <input className="inv-input" value={itemSearch} onChange={e => setItemSearch(e.target.value)} placeholder="Item name, UPC or vendor code…" />
+        </label>
+        <label className="inv-tb-field"><span>Vendor</span>
+          <select className="inv-input" value={vendorFilter} onChange={e => setVendorFilter(e.target.value)}>
+            <option value="">All vendors</option>
+            {vendorNames.map(v => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </label>
+        <div className="inv-tb-field"><span>Received dates</span>
+          <DateRangePicker from={dateFrom} to={dateTo} align="right" onChange={(f, t) => { setDateFrom(f || ''); setDateTo(t || '') }} />
+        </div>
+        {(vendorFilter || dateFrom || dateTo || search || itemSearch) && (
+          <button type="button" className="inv-btn inv-tb-clear" onClick={() => { setSearch(''); setItemSearch(''); setVendorFilter(''); setDateFrom(''); setDateTo('') }}>Clear</button>
+        )}
       </div>
 
       <div className="inv-status-filter-pills">
@@ -638,10 +733,16 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
                   <div className="inv-drawer-section-label">Documents</div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
                     {(detail.files || []).map(f => (
-                      <a key={f.id} href={`${API_BASE}/${f.file_path}`} target="_blank" rel="noreferrer"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 12px', border: '1px solid var(--inv-border)', borderRadius: 8, textDecoration: 'none' }}>
-                        {f.file_type === 'pdf' ? '📄' : '🖼️'} {f.file_name}
-                      </a>
+                      <span key={f.id} style={{ display: 'inline-flex', alignItems: 'stretch', border: '1px solid var(--inv-border)', borderRadius: 8, overflow: 'hidden' }}>
+                        <a href={`${API_BASE}/${f.file_path}`} target="_blank" rel="noreferrer"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 12px', textDecoration: 'none' }}>
+                          {f.file_type === 'pdf' ? '📄' : '🖼️'} {f.file_name}
+                        </a>
+                        {canReceive && (
+                          <button type="button" onClick={() => setRemoveDoc(f)} title="Remove this document" aria-label={`Remove ${f.file_name}`}
+                            style={{ border: 0, borderLeft: '1px solid var(--inv-border)', background: 'transparent', color: '#a12020', cursor: 'pointer', padding: '0 10px', fontSize: 15 }}>✕</button>
+                        )}
+                      </span>
                     ))}
                     {(detail.files || []).length === 0 && <span style={{ opacity: 0.6, fontSize: 13 }}>No document attached.</span>}
                     {canReceive && (
@@ -651,6 +752,9 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
                           onChange={e => { onPickDocument(e.target.files?.[0]); e.target.value = '' }} />
                       </label>
                     )}
+                    <button type="button" className="inv-btn" disabled={savingEdit} onClick={downloadInvoiceExcel} title="Download every item on this invoice as an Excel file">
+                      📗 Excel
+                    </button>
                     <button type="button" className="inv-btn" disabled={!!marginPdfBusy || savingEdit} onClick={() => generateMarginListPdf('all')} title="Open a printable margin report for every item on this invoice in a new tab">
                       {marginPdfBusy === 'all' ? 'Generating…' : '📊 Margin List'}
                     </button>
@@ -668,7 +772,20 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
                         ✎ Correct invoice
                       </button>
                     )}
+                    {canCorrect && (
+                      <button type="button" className="inv-btn" disabled={savingEdit} onClick={() => { setCorrectedMsg(''); if (!openReopenInvoiceTab(detail.invoice.id)) setCorrecting('reopen') }}
+                        title="Open this invoice again like Receive Invoice, with everything filled in: set an action per item (returned, damaged, not ordered…), then save. Markt POS only gets the difference.">
+                        ↩ Reopen invoice
+                      </button>
+                    )}
+                    {canReceive && !detail.invoice.deleted_at && (
+                      <button type="button" className="inv-btn inv-btn-danger" disabled={binBusy || savingEdit} onClick={() => setBinConfirm(true)}
+                        title="Entered twice by mistake? Moves it to the Recycle Bin (can be restored).">
+                        🗑 Delete invoice
+                      </button>
+                    )}
                   </div>
+                  {deleteError && !detail.invoice.deleted_at && <div className="doc-upload-error" style={{ marginTop: 6 }}>{deleteError}</div>}
                   {correctedMsg && <div className="ic-saved">{correctedMsg}</div>}
                   {canReceive && <div className="doc-upload-hint">{DOCUMENT_UPLOAD_HINT}</div>}
                   {docError && !pendingDoc && <div className="doc-upload-error" style={{ marginTop: 6 }}>{docError}</div>}
@@ -697,6 +814,12 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
                             <div className="vcard-title">
                               <strong>{l.description || '—'}</strong>
                               <small>{l.product_upc}{l.is_new_item ? ' · 🟢 new' : ''}{isFree ? ' · FREE' : ''}</small>
+                              {l.issue_type && (
+                                <small className="inv-free-note" style={{ fontWeight: 700 }}>
+                                  {{ Damage: 'Damaged', Returned: 'Returned to vendor', 'Not ordered': 'Received, not ordered' }[l.issue_type] || l.issue_type}
+                                  {Number(l.damage_units) > 0 ? ` · ${Number(l.damage_units)} units` : ''}{l.notes && l.notes !== 'Added by invoice correction' ? ` · ${l.notes}` : ''}
+                                </small>
+                              )}
                             </div>
                           </div>
                           <div className="vfield-grid vfield-grid-3">
@@ -740,12 +863,13 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
 
                   <CorrectionHistory token={token} invoiceId={detail.invoice.id} version={correctVersion} />
                   {correcting && (
-                    <InvoiceCorrect token={token} detail={detail} onClose={() => setCorrecting(false)}
+                    <InvoiceCorrect token={token} detail={detail} reopen={correcting === 'reopen'} onClose={() => setCorrecting(false)}
                       onSaved={r => {
+                        const wasReopen = correcting === 'reopen'
                         setCorrecting(false)
                         setCorrectVersion(v => v + 1)
                         const posTodo = (r.pos || []).some(p => !/new line|nothing to change/.test(p))
-                        setCorrectedMsg(`Invoice corrected.${posTodo ? ' Markt POS has a correction to do on the POS Entry sheet.' : ''}${r.finance ? ` ${r.finance}` : ''}`)
+                        setCorrectedMsg(`${wasReopen ? 'Invoice reopened and saved.' : 'Invoice corrected.'}${posTodo ? ' Markt POS has a correction to do on the POS Entry sheet.' : ''}${r.finance ? ` ${r.finance}` : ''}`)
                         refreshDetailFiles()
                         load()
                       }} />
@@ -790,6 +914,16 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
               danger
               onCancel={() => setDiscardConfirm(false)}
               onConfirm={resetDrawerState}
+            />
+          )}
+          {removeDoc && (
+            <ConfirmModal
+              message={`Remove "${removeDoc.file_name}" from this invoice?\n\nThe file is deleted and cannot be recovered. The invoice and its items are not changed.`}
+              cancelLabel="Keep it"
+              confirmLabel="Remove document"
+              danger
+              onCancel={() => setRemoveDoc(null)}
+              onConfirm={confirmRemoveDocument}
             />
           )}
           {binConfirm && detail?.invoice && (

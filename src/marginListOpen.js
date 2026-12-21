@@ -1,10 +1,15 @@
 import { loadPdfLogo } from './pdfLogo.js'
 
 export const LOW_MARGIN_THRESHOLD = 30
+// Departments with their own "low margin" line. Dairy sells on thinner margins, so 25% is normal there.
+// Keep in sync with lowMarginLimit() in staff-api/index.php and pos-entry.php.
+export function lowMarginLimit(department) {
+  return /dairy/i.test(String(department || '')) ? 25 : LOW_MARGIN_THRESHOLD
+}
 
 // A line counts as low margin when it has a retail price (so a margin exists) and
 // that margin is under the threshold. Lines with no retail have no margin to judge.
-export function isLowMarginLine(line, threshold = LOW_MARGIN_THRESHOLD) {
+export function isLowMarginLine(line, threshold = lowMarginLimit(line.department)) {
   if (line.retail_price === null || line.retail_price === undefined || line.retail_price === '' || Number(line.retail_price) <= 0) return false
   const m = Number(line.margin_pct)
   return line.margin_pct !== null && line.margin_pct !== undefined && line.margin_pct !== '' && Number.isFinite(m) && m < threshold

@@ -1859,6 +1859,11 @@ export async function updateWastageEntryVendor(token, id, { vendor_id, vendor_na
   return updateWastageEntry(token, id, { vendor_id, vendor_name })
 }
 
+// What happens to a damaged / returned item: WAITING, KEEP (we keep it) or SEND_BACK (vendor credit).
+export async function updateWastageEntryDecision(token, id, decision) {
+  return updateWastageEntry(token, id, { return_decision: decision })
+}
+
 // Which received invoice a Daily Return item came from (receiving line id, 0 = not from an invoice).
 export async function updateWastageEntryReceiving(token, id, receivingLineId) {
   return updateWastageEntry(token, id, { receiving_line_id: receivingLineId })
@@ -2129,6 +2134,20 @@ export const saveReceivingDraft = (token, { id, payload, note }) => draftCall(to
 export const transferReceivingDraft = (token, id, { to, note }) => draftCall(token, `/${id}/transfer`, { method: 'PUT', body: JSON.stringify({ to, note: note || '' }) })
 export const deleteReceivingDraft = (token, id) => draftCall(token, `/${id}`, { method: 'DELETE' })
 
+// Credit Memo → Vendor Credit → Save as draft (kept on the server until the memo is issued)
+async function creditDraftCall(token, path, opts = {}) {
+  try {
+    const res = await fetch(`${API_BASE}/credit-memo-drafts${path}`, { headers: authHeaders(token), ...opts })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+export const fetchCreditMemoDrafts = (token, vendorId = '') => creditDraftCall(token, vendorId ? `?vendor_id=${encodeURIComponent(vendorId)}` : '')
+export const fetchCreditMemoDraft = (token, id) => creditDraftCall(token, `/${id}`)
+export const saveCreditMemoDraft = (token, draft) => creditDraftCall(token, '', { method: 'POST', body: JSON.stringify(draft) })
+export const deleteCreditMemoDraft = (token, id) => creditDraftCall(token, `/${id}`, { method: 'DELETE' })
+
 // Invoice Tracker → Import from Excel (old receiving workbooks). analyze writes nothing.
 export async function analyzeReceivingImport(token, fileName, fileBase64) {
   try {
@@ -2249,12 +2268,13 @@ export const reopenReceivingVerify = (token, id) => receivingVerifyCall(token, i
 export const markReceivingAwaiting = (token, id) => receivingVerifyCall(token, id, 'awaiting', { method: 'POST' })
 
 // Retail/cost changes the Markt POS sync noticed. kind: 'retail' | 'cost' | 'all'
-export async function fetchPriceChanges(token, { from = '', to = '', search = '', kind = 'retail' } = {}) {
+export async function fetchPriceChanges(token, { from = '', to = '', search = '', kind = 'retail', invoiceId = '' } = {}) {
   try {
     const params = new URLSearchParams({ kind })
     if (from) params.set('from', from)
     if (to) params.set('to', to)
     if (search) params.set('search', search)
+    if (invoiceId) params.set('invoice_id', invoiceId)
     const res = await fetch(`${API_BASE}/inventory/price-changes?${params}`, { headers: authHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
@@ -2317,6 +2337,17 @@ export async function fetchVendorPrices(token, { since = '', vendor = '', depart
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
+export async function fetchVendorComparePos(token, { a, b, search = '' }) {
+  try {
+    const params = new URLSearchParams({ a, b })
+    if (search) params.set('search', search)
+    const res = await fetch(`${API_BASE}/inventory/vendor-compare-pos?${params}`, { headers: authHeaders(token) })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
 export async function fetchCostChanges(token, { from = '', to = '', search = '', vendor = '', direction = 'all', compare = '' } = {}) {
   try {
     const params = new URLSearchParams({ direction })
@@ -2332,10 +2363,14 @@ export async function fetchCostChanges(token, { from = '', to = '', search = '',
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
-export async function fetchReceivingInvoices(token, { search = '', payment = '', invoice_status = '', delivery = '', bin = false } = {}) {
+export async function fetchReceivingInvoices(token, { search = '', payment = '', invoice_status = '', delivery = '', bin = false, vendor = '', date_from = '', date_to = '', item = '' } = {}) {
   try {
     const params = new URLSearchParams()
+    if (item) params.set('item', item)
     if (search) params.set('search', search)
+    if (vendor) params.set('vendor', vendor)
+    if (date_from) params.set('date_from', date_from)
+    if (date_to) params.set('date_to', date_to)
     if (payment) params.set('payment', payment)
     if (invoice_status) params.set('invoice_status', invoice_status)
     if (delivery) params.set('delivery', delivery)
@@ -2393,6 +2428,15 @@ export async function uploadReceivingFile(token, invoiceId, file) {
     const res = await fetch(`${API_BASE}/inventory/receiving/${invoiceId}/file`, {
       method: 'POST', headers: authOnlyHeaders(token), body: fd
     })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
+export async function deleteReceivingFile(token, invoiceId, fileId) {
+  try {
+    const res = await fetch(`${API_BASE}/inventory/receiving/${invoiceId}/file/${fileId}`, { method: 'DELETE', headers: authOnlyHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
     return data
@@ -2516,6 +2560,16 @@ export async function saveUndatedReceiving(token, lineId, action, body = {}) {
 }
 
 // One product's open expiration batches (all vendors) for the Products detail panel
+// Every received invoice line for one product — "which invoice did this come from".
+export async function fetchProductReceiving(token, productId) {
+  try {
+    const res = await fetch(`${API_BASE}/inventory/product-receiving?product_id=${encodeURIComponent(productId)}`, { headers: authHeaders(token) })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
 export async function fetchProductExpiration(token, productId) {
   try {
     const res = await fetch(`${API_BASE}/inventory/expiration/product?product_id=${encodeURIComponent(productId)}`, { headers: authHeaders(token) })
@@ -3587,7 +3641,7 @@ export const markPosEntryDone = (token, invoiceId, lineIds, posUpc = {}, how = '
 export const undoPosEntryDone = (token, invoiceId, lineIds) => posEntryCall(token, `${invoiceId}/undone`, { method: 'POST', body: { lineIds } })
 export const checkPosEntry = (token, invoiceId, lineIds = []) => posEntryCall(token, `${invoiceId}/check`, { method: 'POST', body: { lineIds } })
 // Writes cost / pack / QOH into Markt POS — never retail prices (store rule: managers change prices by hand).
-export const sendPosEntryToPos = (token, invoiceId, lineIds) => posEntryCall(token, `${invoiceId}/send`, { method: 'POST', body: { lineIds } })
+export const sendPosEntryToPos = (token, invoiceId, lineIds, force = []) => posEntryCall(token, `${invoiceId}/send`, { method: 'POST', body: { lineIds, ...(force.length ? { force } : {}) } })
 // Read-only live lookup of the invoice's "not in Markt POS" items after they were created by hand.
 export const findPosEntryNewItems = (token, invoiceId, posUpc = {}) => posEntryCall(token, `${invoiceId}/find-new`, { method: 'POST', body: { posUpc } })
 // An invoice correction on lines already entered: send the difference, or say it was done by hand.
@@ -3605,7 +3659,9 @@ async function missingItemsCall(token, path, { method = 'GET', body } = {}) {
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 export const fetchMissingItems = (token, status = 'open', search = '') => missingItemsCall(token, `?status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}`)
-export const linkMissingItem = (token, lineId, upc, how = 'pick') => missingItemsCall(token, `${lineId}/link`, { method: 'POST', body: { upc, how } })
+export const linkMissingItem = (token, lineId, upc, how = 'pick', edits) => missingItemsCall(token, `${lineId}/link`, { method: 'POST', body: { upc, how, ...(edits ? { edits } : {}) } })
+export const previewMissingLink = (token, lineId, upc) => missingItemsCall(token, `${lineId}/preview`, { method: 'POST', body: { upc } })
+export const undoMissingLink = (token, lineId) => missingItemsCall(token, `${lineId}/undo`, { method: 'POST' })
 export const markMissingNotProduct = (token, lineId, note) => missingItemsCall(token, `${lineId}/not-product`, { method: 'POST', body: { note } })
 export const reopenMissingItem = (token, lineId) => missingItemsCall(token, `${lineId}/reopen`, { method: 'POST' })
 

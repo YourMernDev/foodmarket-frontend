@@ -1,9 +1,12 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { APP_BASE } from './frontEnd.js'
-// /pos-entry/<invoice id>: one invoice's POS Entry sheet in its own tab (no app shell).
+// /pos-entry/<invoice id> and /reopen-invoice/<invoice id>: one invoice in its own tab (no app shell).
 const PosEntryPage = lazy(() => import('./components/PosEntrySheet.jsx').then(m => ({ default: m.PosEntryPage })))
-const IS_POS_ENTRY_URL = new RegExp(`^${APP_BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pos-entry/\\d+/?$`).test(window.location.pathname)
+const ReopenInvoicePage = lazy(() => import('./components/InvoiceCorrect.jsx').then(m => ({ default: m.ReopenInvoicePage })))
+const BASE_RE = APP_BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const IS_REOPEN_URL = new RegExp(`^${BASE_RE}/reopen-invoice/\\d+/?$`).test(window.location.pathname)
+const IS_POS_ENTRY_URL = new RegExp(`^${BASE_RE}/pos-entry/\\d+/?$`).test(window.location.pathname)
 import Login from './components/Login.jsx'
 import { IS_FRONT_END_URL, goToFrontEnd, goToBackEnd } from './frontEnd.js'
 import Dashboard from './components/Dashboard.jsx'
@@ -120,6 +123,7 @@ const DEFAULT_CONFIG = {
         { id: 'balanceSheet.submit', label: 'Submit cash count for a station' },
         { id: 'balanceSheet.viewToday', label: "View today's balance sheets" },
         { id: 'balanceSheet.enterExpected', label: 'Enter expected cash amount' },
+        { id: 'balanceSheet.viewOpeningExpected', label: "See yesterday's closing amount in the opening-count mismatch warning" },
         { id: 'balanceSheet.enterDeposit', label: 'Enter deposit and closing balance' },
         { id: 'balanceSheet.viewHistory', label: 'View balance sheet history' },
         { id: 'balanceSheet.manageStations', label: 'Add/edit/delete stations in settings' },
@@ -394,7 +398,7 @@ const DEFAULT_CONFIG = {
         'requisitions.create', 'requisitions.viewAll', 'requisitions.updateStatus', 'requisitions.archive', 'requisitions.trash',
         'catalog.view', 'catalog.manageItems', 'catalog.manageCategories',
         'settings.departments', 'settings.employees', 'settings.roles', 'settings.appearance',
-        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory', 'balanceSheet.manageStations',
+        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.viewOpeningExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory', 'balanceSheet.manageStations',
         'timeClock.clockSelf', 'timeClock.viewAll', 'timeClock.payrollExport', 'timeClock.scheduleManageAll',
         'catering.viewAll', 'catering.create', 'catering.updateStatus', 'catering.viewPayment', 'catering.manage',
         'inventory.view', 'inventory.products.manage', 'inventory.vendors.manage', 'inventory.invoices.create', 'inventory.invoices.edit', 'inventory.invoices.delete', 'inventory.invoices.markPaid',
@@ -414,7 +418,7 @@ const DEFAULT_CONFIG = {
         'onlineOrders.viewAll', 'onlineOrders.updateStatus', 'onlineOrders.fulfill', 'onlineOrders.viewTotal', 'onlineOrders.viewCustomer', 'onlineOrders.archive', 'onlineOrders.trash',
         'requisitions.create', 'requisitions.viewAll', 'requisitions.updateStatus', 'requisitions.archive', 'requisitions.trash',
         'catalog.view', 'catalog.manageItems', 'catalog.manageCategories',
-        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory',
+        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.viewOpeningExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory',
         'timeClock.clockSelf', 'timeClock.viewAll', 'timeClock.payrollExport', 'timeClock.scheduleManageAll',
         'catering.viewAll', 'catering.create', 'catering.updateStatus', 'catering.viewPayment', 'catering.manage',
         'inventory.view', 'inventory.products.manage', 'inventory.vendors.manage', 'inventory.invoices.create', 'inventory.invoices.edit', 'inventory.invoices.markPaid',
@@ -460,7 +464,7 @@ const DEFAULT_CONFIG = {
         'requisitions.create', 'requisitions.viewAll', 'requisitions.updateStatus', 'requisitions.archive', 'requisitions.trash',
         'catalog.view', 'catalog.manageItems',
         'settings.appearance',
-        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory', 'balanceSheet.manageStations',
+        'balanceSheet.submit', 'balanceSheet.viewToday', 'balanceSheet.enterExpected', 'balanceSheet.viewOpeningExpected', 'balanceSheet.enterDeposit', 'balanceSheet.viewHistory', 'balanceSheet.manageStations',
         'timeClock.clockSelf', 'timeClock.viewAll', 'timeClock.payrollExport',
         'catering.viewAll', 'catering.create', 'catering.updateStatus', 'catering.viewPayment', 'catering.manage',
         'inventory.view', 'inventory.products.manage', 'inventory.vendors.manage', 'inventory.invoices.create', 'inventory.invoices.edit', 'inventory.invoices.markPaid',
@@ -973,6 +977,10 @@ export default function App() {
   }
 
   if (wrongSide || !dept) return null   // redirect to the right side, or sign-out, is on its way
+
+  if (IS_REOPEN_URL && !session.frontEnd) {
+    return <Suspense fallback={<div className="app-loading" />}><ReopenInvoicePage session={session} /></Suspense>
+  }
 
   if (IS_POS_ENTRY_URL && !session.frontEnd) {
     return <Suspense fallback={<div className="app-loading" />}><PosEntryPage session={session} /></Suspense>

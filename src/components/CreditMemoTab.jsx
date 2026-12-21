@@ -10,7 +10,8 @@ import {
   fetchVouchers, fetchVoucher, fetchVoucherPrintData, saveVoucher, saveVoucherLayout, updateVoucher, voidVoucher, redeemVoucher,
   fetchVoucherReports, fetchVoucherOrganizationSummary, downloadVoucherReportsCsv, viewVoucherReceipt,
   fetchInventoryVendors, fetchInventoryProducts,
-  fetchWastageEntries, updateWastageEntryVendor, updateWastageEntryReceiving, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
+  fetchReceivingInvoices, fetchReceivingInvoice, fetchCreditMemoDrafts, fetchCreditMemoDraft, saveCreditMemoDraft, deleteCreditMemoDraft,
+  fetchWastageEntries, updateWastageEntryVendor, updateWastageEntryReceiving, updateWastageEntryDecision, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
 } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
 import DataTable, { useTableColumns, useTableSort } from './DataTable.jsx'
@@ -832,13 +833,21 @@ function VendorItemsTable({ items, setItems, posVendorId, session }) {
 
 function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
   const [memoNumber]                = useState(() => generateNumber('VCM'))
-  const [memoDate, setMemoDate]     = useState(todayValue())
+  const [memoDate, setMemoDate]     = useState(prefill?.memoDate || todayValue())
   const [selectedVendorId, setSelectedVendorId] = useState(prefill?.vendorId || '')
   const [selectedVendorName, setSelectedVendorName] = useState(prefill?.vendorName || '')
   const [ref, setRef]               = useState(prefill?.invoiceRef || '')
-  const [reason, setReason]         = useState(VENDOR_REASONS[0])
-  const [notes, setNotes]           = useState('')
+  const [reason, setReason]         = useState(VENDOR_REASONS.includes(prefill?.reason) ? prefill.reason : VENDOR_REASONS[0])
+  const [notes, setNotes]           = useState(prefill?.notes || '')
   const [items, setItems]           = useState(prefill?.items?.length ? prefill.items : [emptyItem()])
+  // Draft this form came from / was last saved as (kept on the server until the memo is issued).
+  const [draftId, setDraftId]       = useState(prefill?.draftId || null)
+  const [invoiceId, setInvoiceId]   = useState(prefill?.invoiceId || null)
+  const [draftMsg, setDraftMsg]     = useState('')
+  const [draftBusy, setDraftBusy]   = useState(false)
+  const [vendorInvoices, setVendorInvoices] = useState([])
+  const [invoiceLines, setInvoiceLines]     = useState(null) // null = closed, else lines of the picked invoice
+  const [invoicePicked, setInvoicePicked]   = useState({})
   // Daily Return rows this memo was created from (Credit Memo → Daily Return
   // tab) — sent along on save so the backend can mark them CREDITED. Never
   // written anywhere until the memo actually saves; an abandoned draft
@@ -866,6 +875,77 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
     }).finally(() => { if (!cancelled) setVendorsLoading(false) })
     return () => { cancelled = true }
   }, [session?.token])
+
+  // Invoices we received from the chosen vendor — for the Original Invoice picker.
+  useEffect(() => {
+    setVendorInvoices([])
+    if (!selectedVendorId || !selectedVendorName) return
+    let cancelled = false
+    fetchReceivingInvoices(session?.token, { search: selectedVendorName }).then(res => {
+      if (cancelled || !res.ok) return
+      setVendorInvoices((res.invoices || []).filter(i => String(i.vendor_pos_id) === String(selectedVendorId)))
+    })
+    return () => { cancelled = true }
+  }, [selectedVendorId, selectedVendorName, session?.token])
+
+  function pickInvoice(idStr) {
+    setInvoiceLines(null); setInvoicePicked({})
+    if (!idStr) { setInvoiceId(null); return }
+    const inv = vendorInvoices.find(i => String(i.id) === idStr)
+    if (!inv) return
+    setInvoiceId(inv.id)
+    setRef(inv.invoice_number || '')
+  }
+
+  async function openInvoiceLines() {
+    if (!invoiceId) return
+    const res = await fetchReceivingInvoice(session?.token, invoiceId)
+    if (!res.ok) { setError(res.error || 'Could not load that invoice.'); return }
+    setError('')
+    setInvoiceLines(res.lines || [])
+    setInvoicePicked({})
+  }
+
+  function addPickedInvoiceLines() {
+    const added = (invoiceLines || []).filter(l => invoicePicked[l.id]).map(l => {
+      const units = Number(l.units_received) > 0 ? Number(l.units_received) : (Number(l.cases_received) || 0) * (Number(l.case_count) || 1)
+      return {
+        description: l.description || '',
+        quantity: String(Math.round(units * 1000) / 1000),
+        unit: 'pcs',
+        unitPrice: String(Number(l.cost_per_unit) || ''),
+        productId: null,
+        upc: l.product_upc || null,
+        itemCode: l.item_code || null,
+        source: 'MANUAL',
+        priceSource: 'RECEIVING_INVOICE_COST',
+        invoiceNumber: ref.trim() || null,
+      }
+    })
+    if (!added.length) return
+    setItems(prev => [...prev.filter(i => i.description.trim()), ...added])
+    setInvoiceLines(null); setInvoicePicked({})
+  }
+
+  async function handleSaveDraft() {
+    if (draftBusy) return
+    if (!selectedVendor) { setError('Pick a vendor first.'); return }
+    setError(''); setDraftBusy(true)
+    const res = await saveCreditMemoDraft(session?.token, {
+      id: draftId || undefined,
+      vendorId: selectedVendor.id || '',
+      vendorName: selectedVendor.name,
+      invoiceId, invoiceRef: ref.trim(), reason, notes: notes.trim(), memoDate,
+      source: prefill?.source || (dailyReturnIds.length ? 'daily_return' : invoiceId ? 'invoice_return' : 'manual'),
+      dailyReturnIds,
+      items: items.filter(i => i.description.trim() || i.quantity || i.unitPrice).map(({ _autoFilled, ...rest }) => rest),
+    })
+    setDraftBusy(false)
+    if (!res.ok) { setError(res.error || 'Could not save the draft.'); return }
+    setDraftId(res.id)
+    setDraftMsg('Draft saved. Find it under the Drafts tab.')
+    setTimeout(() => setDraftMsg(''), 6000)
+  }
 
   // Actually applies a vendor change: swaps the vendor and — since Inventory
   // product picks are only valid for the vendor they were searched under —
@@ -956,6 +1036,7 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
 
     const result = await saveCreditMemo(session?.token, buildVendorPayload(filledItems))
     if (!result.ok) { setSaving(false); setError('Could not save. Please try again.'); return }
+    if (draftId) deleteCreditMemoDraft(session?.token, draftId) // the memo is issued — its draft is done
 
     const saved = { ...buildVendorPayload(filledItems), id: result.id, status: result.status || 'pending', created_at: new Date().toISOString() }
     setLastSavedMemo(saved)
@@ -1064,9 +1145,42 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
         </div>
         <div className="form-group">
           <label className="form-label">Original Invoice # (optional)</label>
-          <input className="form-input" placeholder="INV-2024-0987" value={ref} onChange={e => setRef(e.target.value)} />
+          <input className="form-input" placeholder="INV-2024-0987" value={ref} onChange={e => { setRef(e.target.value); setInvoiceId(null); setInvoiceLines(null) }} />
+          {vendorInvoices.length > 0 && (
+            <div className="cm-inv-pick">
+              <select className="form-select" aria-label="Invoice received from this vendor" value={invoiceId ? String(invoiceId) : ''} onChange={e => pickInvoice(e.target.value)}>
+                <option value="">Or pick an invoice we received from this vendor ({vendorInvoices.length})</option>
+                {vendorInvoices.map(i => <option key={i.id} value={String(i.id)}>#{i.invoice_number || '—'} · {String(i.receiving_date || '').slice(0, 10)} · ${Number(i.net_payable || 0).toFixed(2)}</option>)}
+              </select>
+              {invoiceId && <button type="button" className="settings-secondary-btn" onClick={openInvoiceLines}>+ Add items from this invoice</button>}
+            </div>
+          )}
         </div>
       </div>
+
+      {invoiceLines && (
+        <div className="cm-inv-panel">
+          <div className="cm-inv-panel-head">
+            <strong>Items on invoice #{ref}</strong>
+            <span>Tick what is being credited. Quantity and cost come from the invoice, and you can change them after.</span>
+          </div>
+          {invoiceLines.length === 0 && <div className="cm-inv-empty">This invoice has no item lines.</div>}
+          {invoiceLines.map(l => {
+            const units = Number(l.units_received) > 0 ? Number(l.units_received) : (Number(l.cases_received) || 0) * (Number(l.case_count) || 1)
+            return (
+              <label key={l.id} className="cm-inv-line">
+                <input type="checkbox" checked={!!invoicePicked[l.id]} onChange={e => setInvoicePicked(p => ({ ...p, [l.id]: e.target.checked }))} />
+                <span className="cm-inv-line-name">{l.description || l.item_code || '(no description)'}</span>
+                <span className="cm-inv-line-meta">{Math.round(units * 1000) / 1000} units · ${Number(l.cost_per_unit || 0).toFixed(2)} each</span>
+              </label>
+            )
+          })}
+          <div className="cm-inv-panel-actions">
+            <button type="button" className="settings-secondary-btn" onClick={() => { setInvoiceLines(null); setInvoicePicked({}) }}>Cancel</button>
+            <button type="button" className="btn btn-primary" disabled={!Object.values(invoicePicked).some(Boolean)} onClick={addPickedInvoiceLines}>Add selected items</button>
+          </div>
+        </div>
+      )}
 
       <div className="form-group">
         <label className="form-label">Reason for Credit</label>
@@ -1096,6 +1210,11 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
         <label className="form-label">Notes (optional)</label>
         <textarea className="form-textarea" style={{ height: 70 }} placeholder="Additional details, return instructions..." value={notes} onChange={e => setNotes(e.target.value)} />
       </div>
+
+      {draftMsg && <div className="cm-draft-msg">{draftMsg}</div>}
+      <button type="button" className="cm-draft-btn" onClick={handleSaveDraft} disabled={draftBusy || saving}>
+        {draftBusy ? 'Saving draft…' : draftId ? 'Update draft' : 'Save as draft'}
+      </button>
 
       <button className="btn btn-primary btn-lg po-download-btn" style={{ background: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleSave} disabled={saving}>
         {saving ? 'Saving...' : <>
@@ -1323,6 +1442,19 @@ function conditionLabel(c) {
   return c || '—'
 }
 
+// Damaged / returned items that came from a Reopened invoice: keep it, send it back, or still deciding.
+const DR_DECISIONS = [['WAITING', 'Waiting'], ['KEEP', 'Keep it'], ['SEND_BACK', 'Send back']]
+function DailyReturnDecision({ row, saving, onDecide }) {
+  return (
+    <div className="cm-dr-decision" role="group" aria-label="What happens to this item">
+      {DR_DECISIONS.map(([v, label]) => (
+        <button key={v} type="button" disabled={saving} className={row.return_decision === v ? 'on ' + v.toLowerCase() : ''} aria-pressed={row.return_decision === v}
+          onClick={() => row.return_decision !== v && onDecide(row.id, v)}>{label}</button>
+      ))}
+    </div>
+  )
+}
+
 function DailyReturnStatusBadge({ row }) {
   if (row.processed_status === 'CREDITED') {
     return <span className="cm-dr-status credited">Credited{row.credit_memo_number ? ` via ${row.credit_memo_number}` : ''}</span>
@@ -1330,6 +1462,8 @@ function DailyReturnStatusBadge({ row }) {
   if (!row.vendor_name) {
     return <span className="cm-dr-status vendor-missing">Vendor Not Assigned</span>
   }
+  if (row.return_decision === 'KEEP') return <span className="cm-dr-status keep">Keeping it</span>
+  if (row.return_decision === 'WAITING') return <span className="cm-dr-status waiting">Deciding</span>
   return <span className="cm-dr-status available">Available</span>
 }
 
@@ -1527,7 +1661,7 @@ function ImportedSheetDetails({ details }) {
   )
 }
 
-function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSelectable, posVendors, vendorsLoading, vendorsError, savingVendorId, onAssignVendor, onPickInvoice, onViewImage, manualCosts, onManualCostChange, extraActions }) {
+function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSelectable, posVendors, vendorsLoading, vendorsError, savingVendorId, onAssignVendor, onPickInvoice, onDecide, onViewImage, manualCosts, onManualCostChange, extraActions }) {
   const [openSheetIds, setOpenSheetIds] = useState(() => new Set())
   function toggleSheet(id) {
     setOpenSheetIds(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
@@ -1610,7 +1744,7 @@ function LineWiseTable({ rows, selectedIds, onToggle, onSelectAll, onClear, isSe
                     )}
                   </td>
                   <td data-label="Returned By">{row.logged_by || '—'}</td>
-                  <td data-label="Status"><DailyReturnStatusBadge row={row} /></td>
+                  <td data-label="Status"><DailyReturnStatusBadge row={row} />{row.return_decision && row.processed_status !== 'CREDITED' && <DailyReturnDecision row={row} saving={savingVendorId === row.id} onDecide={onDecide} />}</td>
                 </tr>
                 {sheet && openSheetIds.has(row.id) && (
                   <tr className="cm-dr-sheet-row">
@@ -1760,7 +1894,7 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
     return null
   }, [entries, selectedIds])
 
-  function isSelectable(e) { return e.processed_status !== 'CREDITED' && !!e.vendor_name }
+  function isSelectable(e) { return e.processed_status !== 'CREDITED' && !!e.vendor_name && e.return_decision !== 'KEEP' }
 
   function toggleSelect(e) {
     setBanner('')
@@ -1789,6 +1923,20 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
   }
 
   function clearSelection() { setSelectedIds(new Set()); setBanner('') }
+
+  async function decideEntry(entryId, decision) {
+    setSavingVendorId(entryId)
+    setBanner('')
+    try {
+      const updated = await updateWastageEntryDecision(session.token, entryId, decision)
+      setEntries(prev => prev.map(e => e.id === entryId ? { ...e, ...updated, return_decision: decision } : e))
+      if (decision === 'KEEP') setSelectedIds(prev => { const next = new Set(prev); next.delete(entryId); return next })
+    } catch (err) {
+      setBanner(err.message || 'Could not save the decision.')
+    } finally {
+      setSavingVendorId(null)
+    }
+  }
 
   async function pickInvoice(entryId, receivingLineId) {
     if (receivingLineId === null) return
@@ -1966,6 +2114,7 @@ function DailyReturnCreditView({ config, session, access, onCreateCreditMemo }) 
           savingVendorId={savingVendorId}
           onAssignVendor={assignVendor}
           onPickInvoice={pickInvoice}
+          onDecide={decideEntry}
           onViewImage={viewPhotos}
           manualCosts={manualCosts}
           onManualCostChange={(entryId, value) => setManualCosts(prev => ({ ...prev, [entryId]: value }))}
@@ -5547,6 +5696,90 @@ function VoucherReports({ session }) {
   )
 }
 
+// ─── Vendor Credit drafts ─────────────────────────────────────────────────────
+// Vendor credit memos started but not issued yet (Save as draft on the Vendor Credit
+// form). Opening one puts it back in the form; issuing the memo removes its draft.
+const DRAFT_SOURCE_LABEL = { manual: 'Typed in', invoice_return: 'From an invoice', daily_return: 'From Daily Return' }
+
+function VendorCreditDrafts({ session, onOpen }) {
+  const [drafts, setDrafts] = useState(null)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(null)
+
+  async function load() {
+    const r = await fetchCreditMemoDrafts(session?.token)
+    if (r.ok) { setDrafts(r.drafts || []); setError('') }
+    else { setDrafts([]); setError(r.error || 'Could not load drafts.') }
+  }
+  useEffect(() => { load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function open(d) {
+    setBusyId(d.id)
+    const r = await fetchCreditMemoDraft(session?.token, d.id)
+    setBusyId(null)
+    if (!r.ok) { setError(r.error || 'Could not open that draft.'); load(); return }
+    const dr = r.draft
+    onOpen({
+      draftId: dr.id, vendorId: dr.vendorId, vendorName: dr.vendorName,
+      invoiceId: dr.invoiceId, invoiceRef: dr.invoiceRef, reason: dr.reason, notes: dr.notes,
+      memoDate: dr.memoDate || undefined, source: dr.source,
+      items: dr.payload?.items || [], dailyReturnIds: dr.payload?.dailyReturnIds || [],
+    })
+  }
+
+  async function remove(d) {
+    setConfirmDelete(null)
+    setBusyId(d.id)
+    const r = await deleteCreditMemoDraft(session?.token, d.id)
+    setBusyId(null)
+    if (!r.ok) { setError(r.error || 'Could not delete that draft.'); return }
+    load()
+  }
+
+  const when = v => { const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[2]}/${m[3]}/${m[1]}` : '' }
+
+  return (
+    <div className="form-card po-card">
+      <div className="po-header">
+        <div>
+          <div className="form-title">Vendor Credit Drafts</div>
+          <div className="form-sub po-subtitle">Credit memos started but not issued yet. Open one to finish it.</div>
+        </div>
+      </div>
+      {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
+      {drafts === null ? <div className="cm-draft-empty">Loading…</div>
+        : drafts.length === 0 ? <div className="cm-draft-empty">No drafts. On a Vendor Credit memo, tap <b>Save as draft</b> to keep it here.</div>
+        : (
+          <div className="cm-draft-list">
+            {drafts.map(d => (
+              <div key={d.id} className="cm-draft-row">
+                <div className="cm-draft-main">
+                  <b>{d.vendorName}</b>
+                  <span>{d.invoiceRef ? `Invoice #${d.invoiceRef}` : 'No invoice picked'} · {d.lineCount} item{d.lineCount === 1 ? '' : 's'} · ${Number(d.total).toFixed(2)}</span>
+                  <small>{DRAFT_SOURCE_LABEL[d.source] || 'Draft'} · saved {when(d.updatedAt)}{d.updatedBy ? ` by ${d.updatedBy}` : ''}</small>
+                </div>
+                <div className="cm-draft-actions">
+                  <button type="button" className="btn btn-primary" disabled={busyId === d.id} onClick={() => open(d)}>{busyId === d.id ? 'Opening…' : 'Open'}</button>
+                  <button type="button" className="settings-secondary-btn" disabled={busyId === d.id} onClick={() => setConfirmDelete(d)}>Delete</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      {confirmDelete && (
+        <ConfirmModal
+          message={`Delete the draft for ${confirmDelete.vendorName}${confirmDelete.invoiceRef ? ` (invoice #${confirmDelete.invoiceRef})` : ''}? This cannot be undone.`}
+          confirmLabel="Delete draft"
+          danger
+          onConfirm={() => remove(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+    </div>
+  )
+}
+
 export default function CreditMemoTab({ config, dept, session, access }) {
   const canVendor   = access.has('creditMemo.vendor')   || access.has('*')
   const canCustomer = access.has('creditMemo.customer') || access.has('*')
@@ -5596,6 +5829,13 @@ export default function CreditMemoTab({ config, dept, session, access }) {
   }
 
   function handleCreateFromDailyReturn(prefill) {
+    setDailyReturnPrefill(prefill)
+    setMemoType('vendor')
+    setFormKey(k => k + 1)
+    setView('new')
+  }
+
+  function handleOpenDraft(prefill) {
     setDailyReturnPrefill(prefill)
     setMemoType('vendor')
     setFormKey(k => k + 1)
@@ -5662,6 +5902,12 @@ export default function CreditMemoTab({ config, dept, session, access }) {
           <button type="button" className={`cm-view-tab ${view === 'dailyReturn' ? 'active' : ''}`} onClick={() => setView('dailyReturn')}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
             Daily Return
+          </button>
+        )}
+        {!isCoupon && !isVoucher && memoType === 'vendor' && canVendor && (
+          <button type="button" className={`cm-view-tab ${view === 'drafts' ? 'active' : ''}`} onClick={() => setView('drafts')}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></svg>
+            Drafts
           </button>
         )}
         {!isCoupon && !isVoucher && (
@@ -5741,6 +5987,10 @@ export default function CreditMemoTab({ config, dept, session, access }) {
           access={access}
           onCreateCreditMemo={handleCreateFromDailyReturn}
         />
+      )}
+
+      {!isCoupon && !isVoucher && view === 'drafts' && memoType === 'vendor' && canVendor && (
+        <VendorCreditDrafts session={session} onOpen={handleOpenDraft} />
       )}
 
       {!isCoupon && !isVoucher && view === 'emailCredit' && memoType === 'vendor' && canVendor && (
