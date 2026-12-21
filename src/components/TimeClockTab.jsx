@@ -4020,7 +4020,7 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                     <input className="form-input" type="tel" value={employeeForm.phone} onChange={e => setEmployeeForm({ ...employeeForm, phone: e.target.value })} placeholder="e.g. 407-555-0123" />
                   </EmpField>
                   <EmpField label="Email (optional)">
-                    <input className="form-input" type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" />
+                    <input id="tc-emp-email" className="form-input" type="email" value={employeeForm.email} onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })} placeholder="e.g. john@email.com" />
                   </EmpField>
                   <EmpField label="Payment Method">
                     <select className="form-select" value={employeeForm.paymentMethod} onChange={e => setEmployeeForm({ ...employeeForm, paymentMethod: e.target.value })}>
@@ -4119,10 +4119,11 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
               onPrev={() => setPreviewEmpId(visibleEmployees[previewIndex - 1]?.id || null)}
               onNext={() => setPreviewEmpId(visibleEmployees[previewIndex + 1]?.id || null)}
               onClose={() => setPreviewEmpId(null)}
-              onEdit={() => {
+              onEdit={(focusField) => {
                 const target = previewEmployee
                 setPreviewEmpId(null)
                 if (target.id !== editingEmployeeId) leaveEmployeeEditor(() => editEmployee(target))
+                if (focusField === 'email') setTimeout(() => { const el = document.getElementById('tc-emp-email'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus() } }, 300)
               }}
               canEmail={canEmailEmployees && !!API_BASE}
               canSendForms={canSendEmployeeForms && !!API_BASE}

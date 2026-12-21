@@ -6,6 +6,7 @@ import BarcodeScanner from './BarcodeScanner.jsx'
 import ScanLocate from './ScanLocate.jsx'
 import ProductLocations from './ProductLocations.jsx'
 import ProductExpiration from './ProductExpiration.jsx'
+import ProductReceiving from './ProductReceiving.jsx'
 import ProductShipping, { describeShipping } from './ProductShipping.jsx'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import { useConfirm } from './ConfirmModal.jsx'
@@ -632,6 +633,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
             )}
 
             <ProductExpiration token={token} productId={selected.id} />
+            {!limited && <ProductReceiving token={token} productId={selected.id} />}
 
             {!limited && <div className="inv-vendor-section">
               <div className="inv-subtitle">Product Vendors</div>

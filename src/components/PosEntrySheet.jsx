@@ -3,12 +3,14 @@ import { createPortal } from 'react-dom'
 import { fetchPosEntry, fetchPosEntryQueue, savePosEntryPrices, markPosEntryDone, undoPosEntryDone, checkPosEntry, acceptPosEntryLine, sendPosEntryToPos, findPosEntryNewItems, sendPosEntryCorrection, markPosEntryCorrectionDone } from '../api.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
 import { BACK_END_BASE } from '../frontEnd.js'
+import PosEntryItems from './PosEntryItems.jsx'
 
 // POS Entry sheet (pos-entry.php): what to change in Markt POS for one received
 // invoice — new retail prices typed for low-margin items (the Excel "PRICE CHANGE
 // SHEET"), the after-free cost, pack, QOH to add, items to create — then "Done in
 // POS" and a live check against Markt POS. PosEntryQueue = Inventory → POS Entry.
 
+const num3 = v => String(Math.round(Number(v || 0) * 1000) / 1000)
 const money = v => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? '—' : `$${Number(v).toFixed(2)}`)
 const qty = v => (v === null || v === undefined ? '—' : String(Math.round(Number(v) * 1000) / 1000))
 const pct = v => (v === null || v === undefined ? '—' : `${Number(v).toFixed(1)}%`)
@@ -55,9 +57,15 @@ const SENT_FIELD = { cost: 'Cost', caseCost: 'Case cost', pack: 'Pack', quantity
 // New items ('create') get sendable tasks only once the live check found them in Markt POS.
 // The server decides what is left to send (a done line: only cost / pack that are still wrong).
 const canSendLine = l => l.sendable?.length > 0 && (!!l.upc || !!l.found)
+// One sent change as text. 'vendor' = the invoice vendor's own row in Markt POS (its text comes from the server).
+function changeText(k, c) {
+  if (k === 'vendor') return `Vendor row: ${c.from} → ${c.to}`
+  const n = k === 'quantityOnHand' || k === 'pack' ? qty : money
+  return `${SENT_FIELD[k] || k} ${n(c.from)} → ${n(c.to)}`
+}
 function sentText(l) {
   const ch = l.sent?.detail?.changes || {}
-  const parts = Object.entries(ch).map(([k, c]) => `${SENT_FIELD[k] || k} ${k === 'quantityOnHand' || k === 'pack' ? qty(c.from) : money(c.from)} → ${k === 'quantityOnHand' || k === 'pack' ? qty(c.to) : money(c.to)}`)
+  const parts = Object.entries(ch).map(([k, c]) => changeText(k, c))
   return parts.length ? parts.join(' · ') : 'Markt POS already had these values'
 }
 
@@ -71,7 +79,7 @@ function corrParts(c) {
 }
 function corrLogText(e) {
   const ch = e.changes || {}
-  const parts = Object.entries(ch).map(([k, c]) => `${SENT_FIELD[k] || k} ${k === 'quantityOnHand' || k === 'pack' ? qty(c.from) : money(c.from)} → ${k === 'quantityOnHand' || k === 'pack' ? qty(c.to) : money(c.to)}`)
+  const parts = Object.entries(ch).map(([k, c]) => changeText(k, c))
   return e.how === 'hand' ? `done by hand by ${e.by}` : `sent by ${e.by}${parts.length ? `: ${parts.join(' · ')}` : ''}`
 }
 
@@ -83,11 +91,13 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
-  const [progress, setProgress] = useState('')  // "5 of 40" while batches run
+  const [holdQoh, setHoldQoh] = useState(null)  // lines held because QOH already went up
+  const [progress, setProgress] = useState(null)  // { done, total, pct, label } while batches run
   const [prices, setPrices] = useState({})      // lineId → typed new price (string)
   const [posUpc, setPosUpc] = useState({})      // lineId → UPC used in POS (items not in POS)
   const [accepting, setAccepting] = useState(null) // { lineId, note }
   const [showNoChange, setShowNoChange] = useState(false)
+  const [view, setView] = useState('items') // 'items' = all-in-one table, 'tasks' = per-item cards
   const [confirmSend, setConfirmSend] = useState(null) // { ids, items } waiting for "Send to Markt POS"
   const [confirmCorr, setConfirmCorr] = useState(null) // { ids, items } waiting for "Send correction"
 
@@ -134,17 +144,18 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
   }
   // Runs call(ids) batch by batch. Stops at the first failure and says how far it got.
   // Returns every response, so the caller can add up messages and counts.
-  async function inBatches(ids, call) {
+  async function inBatches(ids, call, label = 'Working with Markt POS') {
     const all = []
     let problem = ''
     for (let i = 0; i < ids.length && !problem; i += POS_BATCH) {
-      if (ids.length > POS_BATCH) setProgress(`${i + 1}–${Math.min(i + POS_BATCH, ids.length)} of ${ids.length}`)
+      setProgress({ done: i, total: ids.length, pct: Math.round(i / ids.length * 100), label })
       const res = await call(ids.slice(i, i + POS_BATCH))
+      setProgress({ done: Math.min(i + POS_BATCH, ids.length), total: ids.length, pct: Math.round(Math.min(i + POS_BATCH, ids.length) / ids.length * 100), label })
       if (take(res)) all.push(res)
       problem = res.ok ? res.checkError || '' : res.error || 'Something went wrong'
       if (problem && ids.length > POS_BATCH) problem += ` (stopped at item ${i + 1} of ${ids.length} — press the button again to continue)`
     }
-    setProgress('')
+    setProgress(null)
     return { all, problem }
   }
   // how: 'done' = changed in Markt POS now; 'already' = it was already like that in POS.
@@ -152,7 +163,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
     const missing = ids.map(id => lines.find(l => l.lineId === id)).filter(l => l && !l.upc && !l.posUpc && !(posUpc[l.lineId] || '').trim())
     if (missing.length) { setError(`Type the UPC ${how === 'already' ? 'it has' : 'you used'} in Markt POS for: ${missing.map(l => l.description || 'item').join(', ')}`); return }
     setBusy(how)
-    const { problem } = await inBatches(ids, part => markPosEntryDone(token, invoiceId, part, posUpc, how))
+    const { problem } = await inBatches(ids, part => markPosEntryDone(token, invoiceId, part, posUpc, how), 'Checking items in Markt POS')
     if (problem) setError(problem)
     setBusy('')
   }
@@ -171,10 +182,13 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
     }
     setBusy('')
   }
-  async function doSend(ids) {
-    setConfirmSend(null)
+  async function doSend(ids, force = []) {
+    setConfirmSend(null); setHoldQoh(null)
     setBusy('send')
-    const { all, problem } = await inBatches(ids, part => sendPosEntryToPos(token, invoiceId, part))
+    const { all, problem } = await inBatches(ids, part => sendPosEntryToPos(token, invoiceId, part, force.filter(f => part.includes(f))), 'Sending to Markt POS')
+    // Lines held back because Markt POS QOH had already gone up: a person decides.
+    const held = all.flatMap(r => r.sendResult?.suspect || [])
+    if (held.length) setHoldQoh(held)
     const msgs = all.flatMap(r => r.sendResult?.messages || [])
     if (problem || msgs.length) setError([...msgs, problem].filter(Boolean).join(' '))
     const sent = all.reduce((n, r) => n + (r.sendResult?.sent || 0), 0)
@@ -190,7 +204,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
     setConfirmCorr(null)
     setBusy(how === 'send' ? 'corr-send' : 'corr-done')
     const call = how === 'send' ? sendPosEntryCorrection : markPosEntryCorrectionDone
-    const { all, problem } = await inBatches(ids, part => call(token, invoiceId, part))
+    const { all, problem } = await inBatches(ids, part => call(token, invoiceId, part), how === 'send' ? 'Sending the correction to Markt POS' : 'Saving the correction')
     const msgs = all.flatMap(r => r.correctionResult?.messages || [])
     if (problem || msgs.length) setError([...msgs, problem].filter(Boolean).join(' '))
     if (all.some(r => r.correctionResult?.done)) toast?.success?.(how === 'send' ? 'Correction sent to Markt POS' : 'Correction marked done')
@@ -200,7 +214,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
   async function recheck() {
     setBusy('check')
     const ids = lines.filter(l => l.doneAt && l.tasks.length).map(l => l.lineId)
-    const { problem } = await inBatches(ids, part => checkPosEntry(token, invoiceId, part))
+    const { problem } = await inBatches(ids, part => checkPosEntry(token, invoiceId, part), 'Checking against Markt POS')
     if (problem) setError(problem)
     else toast?.success?.('Checked against Markt POS')
     setBusy('')
@@ -241,10 +255,16 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
         {!data && !error && <div className="pe-body"><div className="pe-empty">Loading…</div></div>}
         {data && (
           <div className="pe-body">
+            {progress && (
+              <div className="pe-prog" role="status" aria-live="polite">
+                <div className="pe-prog-top"><b>{progress.label}…</b><span>{progress.pct}% · {progress.done} of {progress.total} item{progress.total === 1 ? '' : 's'}</span></div>
+                <div className="pe-prog-bar"><i style={{ width: `${Math.max(progress.pct, 3)}%` }} /></div>
+                <small>Keep this window open until it reaches 100%. Buttons come back when it is finished.</small>
+              </div>
+            )}
             <div className="pe-status">
               <PosEntryPill status={s.status} />
               {s.taskLines > 0 && <span>{s.doneLines} of {s.taskLines} item{s.taskLines === 1 ? '' : 's'} done in POS · {s.okLines} checked OK{s.wrongLines ? ` · ${s.wrongLines} to fix` : ''}</span>}
-              {progress && <span role="status">Markt POS: items {progress}…</span>}
               <span className="pe-status-btns">
                 {s.doneLines > 0 && <button className="inv-btn" disabled={!!busy} onClick={recheck}>{busy === 'check' ? 'Checking…' : '↻ Check again'}</button>}
                 {taskLines.length > 0 && <button className="inv-btn" disabled={!!busy} onClick={() => pdf('posEntrySheet')}>🖨 POS Entry sheet</button>}
@@ -254,7 +274,17 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
             {error && <div className="pe-err">{error}</div>}
             {anyLate && <div className="pe-note">This invoice was saved before the POS Entry sheet existed, so “POS had” was read when it was first opened. A cost change already made in Markt POS won’t show as a change.</div>}
 
-            {/* The low-margin "New prices" box was removed 2026-12-11: new retail prices are not entered from here. */}
+            <div className="pe-views" role="tablist">
+              <button role="tab" aria-selected={view === 'items'} className={view === 'items' ? 'on' : ''} onClick={() => setView('items')}>Items &amp; prices <span>{lines.length}</span></button>
+              <button role="tab" aria-selected={view === 'tasks'} className={view === 'tasks' ? 'on' : ''} onClick={() => setView('tasks')}>Task cards <span>{taskLines.length}</span></button>
+            </div>
+
+            {view === 'items' && (
+              <PosEntryItems lines={lines} limit={data.lowMarginPct || 30} canDo={canDo} canPrice={canPrice} busy={busy}
+                prices={prices} setPrices={setPrices} pricesDirty={pricesDirty} savePrices={savePrices}
+                send={send} done={done} canSendLine={canSendLine}
+                onPdf={retailCount > 0 ? () => pdf('priceChangeSheet') : null} />
+            )}
 
             {newLines.length > 0 && (
               <section className="pe-section pe-new">
@@ -297,7 +327,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
               </section>
             )}
 
-            <section className="pe-section">
+            {view === 'tasks' && <section className="pe-section">
               <h4>Change in Markt POS <span>{taskLines.length} item{taskLines.length === 1 ? '' : 's'}</span></h4>
               {taskLines.length === 0
                 ? <div className="pe-empty">Nothing on this invoice needs changing in Markt POS.</div>
@@ -396,9 +426,9 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
                   )
                 })}
               </div>
-            </section>
+            </section>}
 
-            {noChange.length > 0 && (
+            {view === 'tasks' && noChange.length > 0 && (
               <section className="pe-section">
                 <button className="pe-link" onClick={() => setShowNoChange(v => !v)}>{showNoChange ? '▾' : '▸'} {noChange.length} line{noChange.length === 1 ? '' : 's'} need no change in POS</button>
                 {showNoChange && <ul className="pe-nochange">{noChange.map(l => <li key={l.lineId}>{l.description || l.upc}</li>)}</ul>}
@@ -423,6 +453,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
           <div className="pe-cf-back" onClick={() => setConfirmCorr(null)}>
             <div className="pe-cf" role="dialog" aria-label="Send correction to Markt POS" onClick={e => e.stopPropagation()}>
               <div className="pe-cf-head">⇪ Send correction to Markt POS</div>
+              <div className="pe-cf-scroll">
               <p className="pe-cf-lead">The invoice was corrected after it was entered. Only the difference changes in Markt POS:</p>
               <table className="pe-cf-table">
                 <thead><tr><th>Item</th><th>Will change</th></tr></thead>
@@ -435,6 +466,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
                   ))}
                 </tbody>
               </table>
+              </div>
               <ul className="pe-cf-notes">
                 <li>Retail prices are <b>not</b> touched.</li>
                 <li>QOH changes by the difference only, from what Markt POS has now, and only once.</li>
@@ -447,11 +479,38 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
           </div>,
           document.body
         )}
+        {holdQoh && createPortal(
+          <div className="pe-cf-back" onClick={() => setHoldQoh(null)}>
+            <div className="pe-cf" role="dialog" aria-label="QOH may already be added" onClick={e => e.stopPropagation()}>
+              <div className="pe-cf-head">⚠ QOH may already be added</div>
+              <div className="pe-cf-scroll">
+                <p className="pe-cf-lead">These {holdQoh.length === 1 ? 'item was' : 'items were'} <b>not sent</b>. Their QOH in Markt POS is already higher than when this invoice was saved — someone probably added the received units already:</p>
+                <table className="pe-cf-table">
+                  <thead><tr><th>Item</th><th>QOH in Markt POS</th></tr></thead>
+                  <tbody>{holdQoh.map(h => (
+                    <tr key={h.lineId}><td><b>{h.description}</b></td><td>{num3(h.was)} → {num3(h.now)} <span className="pe-sub">(+{num3(h.now - h.was)}, this invoice adds +{num3(h.add)})</span></td></tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <ul className="pe-cf-notes">
+                <li><b>Already added</b> = it was done in Markt POS already; the portal marks it done and checks it.</li>
+                <li><b>Send anyway</b> adds the units on top of what Markt POS has now (only if you are sure nobody added them).</li>
+              </ul>
+              <div className="pe-cf-btns">
+                <button className="inv-btn" onClick={() => setHoldQoh(null)}>Leave it</button>
+                <button className="inv-btn" onClick={() => { const ids = holdQoh.map(h => h.lineId); setHoldQoh(null); doSend(ids, ids) }}>Send anyway</button>
+                <button className="pe-primary" autoFocus onClick={() => { const ids = holdQoh.map(h => h.lineId); setHoldQoh(null); done(ids, 'already') }}>Already added — mark done</button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
         {confirmSend && createPortal(
           <div className="pe-cf-back" onClick={() => setConfirmSend(null)}>
             <div className="pe-cf" role="dialog" aria-label="Send to Markt POS" onClick={e => e.stopPropagation()}>
               <div className="pe-cf-head">⇪ Send to Markt POS</div>
-              <p className="pe-cf-lead">These changes will be made in Markt POS now:</p>
+              <div className="pe-cf-scroll">
+              <p className="pe-cf-lead">These changes will be made in Markt POS now{confirmSend.items.length > 1 ? ` (${confirmSend.items.length} items)` : ""}:</p>
               <table className="pe-cf-table">
                 <thead><tr><th>Item</th><th>Will change</th></tr></thead>
                 <tbody>
@@ -463,8 +522,10 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
                   ))}
                 </tbody>
               </table>
+              </div>
               <ul className="pe-cf-notes">
                 <li>Retail prices are <b>not</b> touched — a manager changes them by hand.</li>
+                <li>If an invoice is from a vendor that is <b>not the primary vendor</b>, only that vendor's own row (cost, case cost, pack, item code) is added or updated — the item's main cost and the primary vendor's row stay as they are.</li>
                 <li>Cost and case count are also compared with Markt POS as it is now — if either differs from the invoice, it is sent too.</li>
                 <li>QOH is added once and can't be sent again.</li>
               </ul>
