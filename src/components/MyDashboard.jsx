@@ -133,6 +133,7 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
   const rolePerms = getPermissions(config || {}, session).permissions
   // Per-widget visibility toggle ("My Dashboard" permission group). '*' sees all.
   const canSee = (perm) => rolePerms.includes('*') || rolePerms.includes(perm)
+  const showHours = dashboard?.hoursVisible !== false
   const roleNameLower = (emp.roleName || emp.roleId || '').toLowerCase()
   const isAdminUser = rolePerms.includes('*')
     || rolePerms.some(p => p.startsWith('onlineOrders') || p.startsWith('settings') || p.startsWith('timeclock.admin'))
@@ -246,8 +247,8 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
                 { label: 'On Time', value: dashboard?.summary?.onTime ?? '—', color: 'var(--success)', bg: 'var(--success-bg)' },
                 { label: 'Late', value: dashboard?.summary?.late ?? '—', color: 'var(--warn)', bg: 'var(--warn-bg)' },
                 { label: 'Absent', value: dashboard?.summary?.absent ?? '—', color: 'var(--danger)', bg: 'var(--danger-bg)' },
-                { label: 'Total Hours', value: dashboard?.summary?.totalHours ? `${dashboard.summary.totalHours}h` : '—', color: 'var(--info)', bg: 'var(--info-bg)' },
-              ].map(({ label, value, color, bg }) => (
+                showHours && { label: 'Total Hours', value: dashboard?.summary?.totalHours ? `${dashboard.summary.totalHours}h` : '—', color: 'var(--info)', bg: 'var(--info-bg)' },
+              ].filter(Boolean).map(({ label, value, color, bg }) => (
                 <div key={label} style={{ background: bg, borderRadius: 10, padding: '10px 12px' }}>
                   <div style={{ fontSize: 20, fontWeight: 800, color }}>{value}</div>
                   <div style={{ fontSize: 11, color, opacity: 0.8, fontWeight: 600 }}>{label}</div>
@@ -283,10 +284,12 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
               <div className="my-dash-stat-value">{dashboard?.summary?.absent ?? '—'}</div>
               <div className="my-dash-stat-label">Absent</div>
             </div>
-            <div className="my-dash-stat hours">
-              <div className="my-dash-stat-value">{dashboard?.summary?.totalHours ?? '—'}</div>
-              <div className="my-dash-stat-label">Total Hours</div>
-            </div>
+            {showHours && (
+              <div className="my-dash-stat hours">
+                <div className="my-dash-stat-value">{dashboard?.summary?.totalHours ?? '—'}</div>
+                <div className="my-dash-stat-label">Total Hours</div>
+              </div>
+            )}
           </div>
 
           {loading ? (
@@ -300,7 +303,7 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
                     <th>Scheduled</th>
                     <th>Clock In</th>
                     <th>Clock Out</th>
-                    <th>Hours</th>
+                    {showHours && <th>Hours</th>}
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -313,13 +316,13 @@ export default function MyDashboard({ session, config, orders, tasks, onNavigate
                         <td>{day.scheduled ? `${day.scheduled.start?.slice(0,5)} - ${day.scheduled.end?.slice(0,5)}` : '—'}</td>
                         <td>{day.clockIn || '—'}</td>
                         <td>{day.clockOut || '—'}</td>
-                        <td>{day.hoursWorked > 0 ? day.hoursWorked.toFixed(1) + 'h' : '—'}</td>
+                        {showHours && <td>{day.hoursWorked > 0 ? day.hoursWorked.toFixed(1) + 'h' : '—'}</td>}
                         <td><span className="my-dash-status" style={{ background: s.bg, color: s.color }}>{s.label}</span></td>
                       </tr>
                     )
                   })}
                   {(dashboard?.days || []).length === 0 && (
-                    <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text3)' }}>No attendance data for this month</td></tr>
+                    <tr><td colSpan={showHours ? 6 : 5} style={{ textAlign: 'center', color: 'var(--text3)' }}>No attendance data for this month</td></tr>
                   )}
                 </tbody>
               </table>

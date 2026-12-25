@@ -135,6 +135,7 @@ const DEFAULT_CONFIG = {
       permissions: [
         { id: 'timeClock.viewSection', label: 'Show Time Clock in the menu' },
         { id: 'timeClock.clockSelf', label: 'Clock in/out for own employee account' },
+        { id: 'timeClock.viewOwnHours', label: 'See own worked hours on My Dashboard (managers with clock activity access always see them)' },
         { id: 'timeClock.viewOwnDept', label: 'View clock activity for own department' },
         { id: 'timeClock.viewAll', label: 'View all employee clock activity' },
         { id: 'timeClock.payrollExport', label: 'Export payroll CSV' },
