@@ -28,7 +28,7 @@ const ReceiptsTab = lazy(() => import('./ReceiptsTab.jsx'))
 const CustomersTab = lazy(() => import('./CustomersTab.jsx'))
 const RefundsTab = lazy(() => import('./RefundsTab.jsx'))
 const NewsletterTab = lazy(() => import('./NewsletterTab.jsx'))
-const ResourcesTab = lazy(() => import('./ResourcesTab.jsx'))
+const ResourcesHome = lazy(() => import('./ResourcesHome.jsx'))
 const InventoryCount = lazy(() => import('./InventoryCount.jsx'))
 const AvailabilityTab = lazy(() => import('./AvailabilityTab.jsx'))
 const MessagesTab = lazy(() => import('./MessagesTab.jsx'))
@@ -366,7 +366,9 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const canViewCustomers = access.has('customers.viewSection')
   const canViewNewsletter = access.has('newsletter.viewSection')
   const canViewRefunds = access.has('refunds.create') || access.has('refunds.viewAll')
-  const canViewResources = access.has('resources.viewSection')
+  const canViewLibrary = access.has('resources.viewSection')
+  const canTrain = dept.id === 'cashier' || access.has('jobs.manage') || legacyAdmin(dept, access)
+  const canViewResources = canViewLibrary || canTrain
   // Inventory Count: its own menu entry so counters don't need the Inventory section
   // (same rule as invCountCanDo() in inventory-count.php, old-style manager departments included).
   const canViewCount = access.has('inventory.count.do') || access.has('inventory.count.manage') || dept.id === 'manager'
@@ -1404,7 +1406,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
 
           {tab === 'resources' && (
             canViewResources
-              ? <ResourcesTab key={refreshKey} session={session} toast={toast} />
+              ? <ResourcesHome key={refreshKey} session={session} toast={toast} canLibrary={canViewLibrary} canTrain={canTrain} />
               : <div className="cm-empty">You don't have access to Resources. Ask an admin to enable it for your access level.</div>
           )}
 
