@@ -1978,6 +1978,36 @@ export async function fetchJobSessions(token) {
   return Array.isArray(data) ? data : []
 }
 
+async function sectionRequest(section, fallback, token, method, path = '', body) {
+  const r = await fetch(`${API_BASE}/${section}${path}`, {
+    method,
+    headers: authHeaders(token),
+    body: body ? JSON.stringify(body) : undefined
+  })
+  const data = await safeJson(r)
+  if (!r.ok) throw new Error(data.error || fallback)
+  return data
+}
+
+export const floorWorkRequest = (token, method, path, body) =>
+  sectionRequest('floor-work', 'Could not save the floor work', token, method, path, body)
+
+export const checklistRequest = (token, method, path, body) =>
+  sectionRequest('checklists', 'Could not load the checklist', token, method, path, body)
+
+export const trainingRequest = (token, method, path, body) =>
+  sectionRequest('training', 'Could not load the training', token, method, path, body)
+
+export const teamsRequest = (token, method, path, body) =>
+  sectionRequest('teams', 'Could not load reporting groups', token, method, path, body)
+
+export function logFloorCount(token, label, startedAt) {
+  floorWorkRequest(token, 'POST', '/count', {
+    label,
+    seconds: Math.round((Date.now() - startedAt) / 1000)
+  }).catch(() => {})
+}
+
 export async function fetchJobActivity(token, id) {
   const r = await fetch(`${API_BASE}/jobs/${encodeURIComponent(id)}/activity`, { headers: authHeaders(token) })
   const data = await safeJson(r)

@@ -379,7 +379,9 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const canViewMessages = access.has('availability.messageTeam') || access.has('availability.messageManager')
   // Unread messages (direct + groups) for the menu badge — kept by <MessageNotifier>.
   const [msgUnread, setMsgUnread] = useState(0)
-  const canViewJobs = access.has('jobs.viewSection')
+  // Without the Tasks section, staff still get Tasks (Daily only) when they have daily lines or a request waiting.
+  const [hasDailyWork, setHasDailyWork] = useState(false)
+  const canViewJobs = access.has('jobs.viewSection') || hasDailyWork || dept.id === 'cashier'
   // Accounting is a merged parent nav item over two otherwise-separate
   // subsections; it's visible if the user can see either one. No new
   // permission id was introduced for the parent — it reuses the two
@@ -569,7 +571,13 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
       const jobs = await r.json()
       const now = new Date()
       const twoHours = 2 * 60 * 60 * 1000
-      const count = (jobs || []).filter(t => {
+      const waitingRes = await fetch(`${API_BASE}/teams/waiting`, {
+        headers: { Authorization: `Bearer ${tokenRef.current}` }
+      })
+      const waiting = waitingRes.ok ? await waitingRes.json() : {}
+      const waitingCount = waiting.count || 0
+      setHasDailyWork(Boolean(waiting.daily) || waitingCount > 0)
+      const dueSoon = (jobs || []).filter(t => {
         if (!t.dueDate) return false
         const due = t.dueTime
           ? new Date(`${t.dueDate}T${t.dueTime}`)
@@ -577,7 +585,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
         const diff = due - now
         return diff > 0 && diff <= twoHours
       }).length
-      setDueSoonTasks(count)
+      setDueSoonTasks(dueSoon + waitingCount)
     } catch { /* silent */ }
   }
 
