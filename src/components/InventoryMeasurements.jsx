@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { fetchProductMeasurements, unskipProductMeasurements } from '../api.js'
 import MeasureForm from './MeasureForm.jsx'
+import WebsitePreview from './WebsitePreview.jsx'
 import { CopyShippingModal, describeShipping } from './ProductShipping.jsx'
 
 // Inventory 1 → Measurements. Like Expiration's "Needs a date": products in stock
@@ -24,6 +25,7 @@ function fmtStamp(ts) {
 export default function InventoryMeasurements({ session }) {
   const token = session?.token
   const [view, setView] = useState('todo')
+  const [checkingWebsite, setCheckingWebsite] = useState(false)
   const [search, setSearch] = useState('')
   const [q, setQ] = useState('')
   const [dept, setDept] = useState('')
@@ -100,7 +102,8 @@ export default function InventoryMeasurements({ session }) {
       <div className="exp-head">
         <div className="exp-head-text">
           <h2>Measurements</h2>
-          <p>Products in stock that still need their shipping weight and size (L × W × H). Measure them, or say they don't need it. Items sold by weight aren't on the list.</p>
+          <p>Products in stock that still need their shipping weight and size (L × W × H). Measure them (for small items, tick "Weight is enough"), or say they don't need it. Items sold by weight aren't on the list.</p>
+          {data?.canCopy && !checkingWebsite && <button type="button" className="inv-btn" onClick={() => setCheckingWebsite(true)}>Check against website</button>}
           {data && !canEdit && <p className="exp-viewonly">View only — ask a manager for access to enter measurements.</p>}
         </div>
         <div className="exp-switch" role="tablist" aria-label="Measurements view">
@@ -123,6 +126,15 @@ export default function InventoryMeasurements({ session }) {
         </div>
       )}
 
+      {checkingWebsite ? (
+        <section className="inv-panel">
+          <div className="inv-panel-head">
+            <h3>Website check</h3>
+            <button type="button" className="inv-btn" onClick={() => setCheckingWebsite(false)}>Back to measurements</button>
+          </div>
+          <WebsitePreview session={session} />
+        </section>
+      ) : (
       <section className="inv-panel exp-panel">
         <div className="exp-filters">
           <div className="exp-filter-row">
@@ -229,6 +241,7 @@ export default function InventoryMeasurements({ session }) {
           </div>
         )}
       </section>
+      )}
 
       {copyFrom && (
         <CopyShippingModal token={token} product={copyFrom} onClose={() => setCopyFrom(null)}

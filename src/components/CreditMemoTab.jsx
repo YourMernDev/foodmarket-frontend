@@ -1,3 +1,4 @@
+import { AmendMemoDialog, MemoHistoryDialog } from './CreditMemoAmend.jsx'
 import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { Fragment, useState, useMemo, useCallback, useEffect, useRef } from 'react'
@@ -2361,6 +2362,7 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
   const canAmend    = access.has('*') || (access.has('creditMemo.vendor') && access.has('creditMemo.amend'))
   // Reopen a Received vendor memo (a reason is required; the old version is kept).
   const [reopenModal, setReopenModal] = useState(null)
+  const [memoDialog, setMemoDialog] = useState(null) // { kind: 'amend' | 'history', memo }
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -2511,12 +2513,26 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
                 icon: '$',
                 onClick: () => setRedeemModal(memo),
               },
+              memo.type === 'vendor' && memo.status === 'pending' && canAmend && {
+                key: 'amend',
+                label: 'Amend',
+                tone: 'info',
+                icon: '✎',
+                onClick: () => setMemoDialog({ kind: 'amend', memo }),
+              },
               memo.type === 'vendor' && memo.status === 'received' && canAmend && {
                 key: 'reopen',
                 label: 'Reopen',
                 tone: 'info',
                 icon: '↺',
                 onClick: () => setReopenModal({ memo, reason: '', error: '', submitting: false }),
+              },
+              memo.type === 'vendor' && canVendor && {
+                key: 'history',
+                label: 'Change history',
+                tone: 'info',
+                icon: '≡',
+                onClick: () => setMemoDialog({ kind: 'history', memo }),
               },
               // A vendor memo is voided only while Pending (reopen a Received one first).
               memo.status !== 'void' && memo.status !== 'redeemed' && (memo.type !== 'vendor' || memo.status === 'pending') && {
@@ -2536,6 +2552,11 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
       render: memo => (
         <div className="cm-memo-cell">
           <span className="cm-mono">{memo.memo_number}</span>
+          {Number(memo.revision) > 0 && <small className="cm-email-flag">Amended · rev {memo.revision}</small>}
+          {memo.finance_invoice_number && <small className="cm-email-flag">{memo.finance_applied_at ? 'Applied' : 'Waiting'} on invoice {memo.finance_invoice_number}</small>}
+          {emailSummary[String(memo.id)] && memo.amended_at && emailSummary[String(memo.id)].sent_at < memo.amended_at && (
+            <small className="cm-email-flag" style={{ color: 'var(--danger)' }}>Changed after email — send again</small>
+          )}
           {memo.type === 'vendor' && canVendor && (
             emailSummary[String(memo.id)]
               ? <small className="cm-email-flag sent" title={`Emailed to ${emailSummary[String(memo.id)].to_emails} by ${emailSummary[String(memo.id)].sent_by_name || '—'}`}>
@@ -2749,10 +2770,26 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
         />
       )}
 
+      {memoDialog?.kind === 'amend' && (
+        <AmendMemoDialog
+          memo={memoDialog.memo}
+          token={session?.token}
+          byName={session?.employee?.displayName || ''}
+          onClose={() => setMemoDialog(null)}
+          onSaved={async saved => {
+            setMemoDialog(null)
+            load()
+            if (!window.confirm('Amendment saved. Download the new PDF now?')) return
+            try { await buildPDF(saved.memo, config, dept, session?.token) } catch { alert('The PDF could not be generated. Use Download PDF to try again.') }
+          }}
+        />
+      )}
+      {memoDialog?.kind === 'history' && <MemoHistoryDialog memo={memoDialog.memo} token={session?.token} onClose={() => setMemoDialog(null)} />}
+
       {reopenModal && (
         <div className="tc-confirm-overlay">
           <div className="tc-confirm-box">
-            <p style={{ fontWeight: 600, marginBottom: 8 }}>Reopen {reopenModal.memo.memo_number}? It goes back to Pending. Why? *</p>
+            <p style={{ fontWeight: 600, marginBottom: 8 }}>Reopen {reopenModal.memo.memo_number}? It goes from Received back to Pending, so it can be amended. Why? *</p>
             <textarea
               style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid var(--border)', background: 'var(--surface2)', color: 'var(--text1)', font: 'inherit', resize: 'vertical', boxSizing: 'border-box' }}
               placeholder="e.g. The vendor only took part of it off"

@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchShelfStations, sendShelfJob } from '../api.js'
 import { loadZebraSettings, labelsZpl, listZebraPrinters, sendZpl } from '../zebraPrint.js'
-import { locationLabelSigns } from '../aisles.js'
+import { locationLabelSigns, shelfLocationSign } from '../aisles.js'
+import { shelfOptions } from '../aisleMap.js'
+import { normalizeLabelOptions } from '../shelfLabels.js'
 import ShelfLabelPreview from './ShelfLabelPreview.jsx'
 
-// Inventory → Aisles → 🏷 Label printer: aisle + section labels on the same Zebra (2.25 × 1.25 in) as Shelf Labels.
-// Print to this computer's Zebra (Browser Print) or to a print station — the same choices (and remembered picks) as Shelf Labels.
+// Labels on the same Zebra (2.25 × 1.25 in) as Shelf Labels: aisle, section and shelf labels for Inventory → Aisles,
+// or product shelf tags (productSigns) for Inventory → Families.
 const TARGET_KEY = 'orv.shelfLabels.target'
 const PRINTER_KEY = 'orv.shelfLabels.printer'
-const readJson = (k, f) => { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? f } catch { return f } }
-const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* not remembered */ } }
+const OPTIONS_KEY = 'orv.shelfLabels.options'
+const ALL = '*'
+const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback } catch { return fallback } }
+const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* not remembered */ } }
 
-export default function LocationLabelPrint({ token, aisles, onClose }) {
+export default function LocationLabelPrint({ token, aisles = [], productSigns = null, title = '', onClose }) {
+  const labelOptions = useMemo(() => (productSigns ? normalizeLabelOptions(readJson(OPTIONS_KEY, null)) : {}), [productSigns])
   const [withAisle, setWithAisle] = useState(true)
   const [withSections, setWithSections] = useState(true)
   const [target, setTarget] = useState(() => String(readJson(TARGET_KEY, 'local')))
@@ -20,15 +25,30 @@ export default function LocationLabelPrint({ token, aisles, onClose }) {
   const [printerUid, setPrinterUid] = useState(() => readJson(PRINTER_KEY, ''))
   const [deviceNote, setDeviceNote] = useState('')
   const [busy, setBusy] = useState('')
-  const [done, setDone] = useState(null) // { kind, text }
+  const [done, setDone] = useState(null)
   const [copies, setCopies] = useState(1)
-  // One aisle: pick exactly which sections to print (e.g. just R3 to replace a torn label). Several aisles: all of them.
-  const single = aisles.length === 1 ? aisles[0] : null
-  const [picked, setPicked] = useState(() => new Set(single?.sections || []))
-  const togglePick = sec => setPicked(p => { const n = new Set(p); n.has(sec) ? n.delete(sec) : n.add(sec); return n })
+  // One aisle: one label at a time (the aisle sign, a section, or the shelves of a section), or all of them.
+  const single = !productSigns && aisles.length === 1 ? aisles[0] : null
+  const [pickedSection, setPickedSection] = useState('')
+  const [pickedShelf, setPickedShelf] = useState('')
+  const sectionShelves = single && single.location_type === 'STORE' && pickedSection && pickedSection !== ALL ? shelfOptions(single, pickedSection) : []
 
-  const signs = useMemo(() => aisles.flatMap(a => locationLabelSigns(a, { aisleLabel: withAisle, sections: withSections })
-    .filter(sg => !single || !sg.price || picked.has(String(sg.upc).slice(String(a.code).length + 1)))), [aisles, withAisle, withSections, single, picked])
+  const signs = useMemo(() => {
+    if (productSigns) return productSigns
+    if (single) {
+      if (pickedShelf && pickedSection && pickedSection !== ALL) {
+        return shelfOptions(single, pickedSection)
+          .filter(option => pickedShelf === ALL || option.value === pickedShelf)
+          .map(option => shelfLocationSign(single, pickedSection, option.value))
+      }
+      const all = locationLabelSigns(single)
+      if (pickedSection === ALL) return all
+      const wanted = pickedSection ? `${single.code}/${pickedSection}` : String(single.code)
+      return all.filter(sign => String(sign.upc) === wanted)
+    }
+    return aisles.flatMap(aisle => locationLabelSigns(aisle, { aisleLabel: withAisle, sections: withSections }))
+  }, [productSigns, single, pickedSection, pickedShelf, aisles, withAisle, withSections])
+
   const total = signs.length * copies
   const printer = printers.find(p => p.uid === printerUid) || null
   const remote = target !== 'local' ? stations.find(s => String(s.id) === target) || null : null
@@ -51,7 +71,7 @@ export default function LocationLabelPrint({ token, aisles, onClose }) {
       if (!printer) { setDone({ kind: 'error', text: 'Choose a printer (or a print station).' }); return }
       setBusy(`Printing ${total} label${total === 1 ? '' : 's'}…`)
       try {
-        await sendZpl(printer, labelsZpl(signs.map(sign => ({ sign, copies })), {}, loadZebraSettings()))
+        await sendZpl(printer, labelsZpl(signs.map(sign => ({ sign, copies })), labelOptions, loadZebraSettings()))
         setDone({ kind: 'ok', text: `Sent ${total} label${total === 1 ? '' : 's'} to ${printer.name}.` })
       } catch {
         setDone({ kind: 'error', text: 'Could not print to the Zebra. Check it is on and Browser Print is running.' })
@@ -71,28 +91,63 @@ export default function LocationLabelPrint({ token, aisles, onClose }) {
     setDone({ kind: 'ok', text: `Sent ${sent * copies} label${sent * copies === 1 ? '' : 's'} to ${remote.name}${remote.online ? '' : ' — it is offline; they print when it comes back'}.` })
   }
 
+  const what = productSigns ? title : aisles.length === 1 ? `${aisles[0].code}${aisles[0].name ? ` — ${aisles[0].name}` : ''}` : `${aisles.length} aisles / areas`
+
   return (
-    <div className="llp-overlay" role="dialog" aria-label="Print location labels" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <div className="llp-overlay" role="dialog" aria-label="Print labels" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div className="llp-card">
         <div className="llp-head">
-          <strong>🏷 Location labels on the label printer</strong>
+          <strong>{productSigns ? '🏷 Shelf tags on the label printer' : '🏷 Location labels on the label printer'}</strong>
           <button type="button" className="inv-btn" onClick={onClose} disabled={!!busy}>Close</button>
         </div>
         <div className="llp-body">
           <div className="llp-col">
-            <div className="llp-what">{aisles.length === 1 ? `${aisles[0].code}${aisles[0].name ? ` — ${aisles[0].name}` : ''}` : `${aisles.length} aisles / areas`}</div>
-            <label className="inv-loc-check"><input type="checkbox" checked={withAisle} onChange={e => setWithAisle(e.target.checked)} /> Aisle / area label (goes on the end of the aisle)</label>
-            <label className="inv-loc-check"><input type="checkbox" checked={withSections} onChange={e => setWithSections(e.target.checked)} /> Section labels (go on the shelf edge of each 4 ft section)</label>
-            {single && withSections && (single.sections || []).length > 0 && (
+            <div className="llp-what">{what}</div>
+            {single && (
               <div className="llp-pick">
                 <div className="llp-pick-head">
-                  <span>Which sections? Tap to choose</span>
-                  <span><button type="button" className="llp-link" onClick={() => setPicked(new Set(single.sections))}>All</button> · <button type="button" className="llp-link" onClick={() => setPicked(new Set())}>None</button></span>
+                  <span>Which label? One at a time</span>
+                  {(single.sections || []).length > 0 && (
+                    <button type="button" className="llp-link" onClick={() => { setPickedSection(ALL); setPickedShelf(''); setDone(null) }}>
+                      All {single.sections.length + 1}
+                    </button>
+                  )}
                 </div>
                 <div className="llp-chips">
-                  {single.sections.map(sec => <button key={sec} type="button" className={`llp-chip ${picked.has(sec) ? 'on' : ''}`} aria-pressed={picked.has(sec)} onClick={() => togglePick(sec)}>{sec}</button>)}
+                  {['', ...(single.sections || [])].map(sec => {
+                    const on = pickedSection === ALL || pickedSection === sec
+                    return (
+                      <button key={sec || 'aisle'} type="button" className={`llp-chip ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => { setPickedSection(sec); setPickedShelf(''); setDone(null) }}>
+                        {sec || 'Aisle sign'}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
+            )}
+            {sectionShelves.length > 0 && (
+              <div className="llp-pick">
+                <div className="llp-pick-head">
+                  <span>Shelf labels in {pickedSection}</span>
+                  <button type="button" className="llp-link" onClick={() => { setPickedShelf(ALL); setDone(null) }}>All {sectionShelves.length}</button>
+                </div>
+                <div className="llp-chips">
+                  {[{ value: '', label: 'Section label' }, ...sectionShelves].map(option => {
+                    const on = pickedShelf === option.value || (pickedShelf === ALL && !!option.value)
+                    return (
+                      <button key={option.value || 'section'} type="button" className={`llp-chip ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => { setPickedShelf(option.value); setDone(null) }}>
+                        {option.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+            {!productSigns && !single && (
+              <>
+                <label className="inv-loc-check"><input type="checkbox" checked={withAisle} onChange={e => setWithAisle(e.target.checked)} /> Aisle / area label (goes on the end of the aisle)</label>
+                <label className="inv-loc-check"><input type="checkbox" checked={withSections} onChange={e => setWithSections(e.target.checked)} /> Section labels (go on the shelf edge of each 4 ft section)</label>
+              </>
             )}
             <label className="inv-field llp-copies">
               <span>Copies of each</span>
@@ -118,7 +173,7 @@ export default function LocationLabelPrint({ token, aisles, onClose }) {
             <button type="button" className="inv-btn primary llp-print" disabled={!!busy || !signs.length || (target === 'local' ? !printer : !remote)} onClick={print}>{busy || `Print ${total} label${total === 1 ? '' : 's'}`}</button>
           </div>
           <div className="llp-col llp-previews">
-            {signs.slice(0, 3).map((s, i) => <ShelfLabelPreview key={i} sign={s} options={{}} number={i + 1} />)}
+            {signs.slice(0, 3).map((sign, index) => <ShelfLabelPreview key={index} sign={sign} options={labelOptions} number={index + 1} />)}
             {signs.length > 3 && <div className="llp-note">…and {signs.length - 3} more</div>}
           </div>
         </div>

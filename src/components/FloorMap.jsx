@@ -23,6 +23,7 @@ import MapEditor from './MapEditor.jsx'
 import MapObjectPanel from './MapObjectPanel.jsx'
 import MapLayoutLists from './MapLayoutLists.jsx'
 import MapProductFind from './MapProductFind.jsx'
+import { AisleContents, AisleShelves } from './FloorShelves.jsx'
 
 // three.js is big — it only downloads when someone opens the Store Map tab.
 const StoreMap3D = lazy(() => import('./StoreMap3D.jsx'))
@@ -67,6 +68,8 @@ export default function FloorMap({ token, canEdit, toast }) {
   const [productHighlight, setProductHighlight] = useState(null) // { spots, nonce } from Find a product
   const [aisles, setAisles] = useState([]) // Inventory → Aisles, for the aisle number signs on the Simple map
   const [simpleView, setSimpleView] = useState({ kind: 'overview', nonce: 0 })
+  const [pickedAisles, setPickedAisles] = useState([]) // lit up on the simple map; their families are listed above it
+  const [shelvesAisleId, setShelvesAisleId] = useState(null) // aisle whose shelves are open full screen
   const apiRef = useRef(null)
 
   useEffect(() => {
@@ -249,8 +252,13 @@ export default function FloorMap({ token, canEdit, toast }) {
     </div>
   )
 
+  // Store aisles that use a map fixture on their left or right.
+  const aislesOnFixture = fixtureId => aisles.filter(a => a.active && a.location_type === 'STORE' && (a.map_left === fixtureId || a.map_right === fixtureId))
+  const shelvesAisle = (shelvesAisleId && aisles.find(a => a.id === shelvesAisleId || Number(a.id) === shelvesAisleId)) || null
+
   if (mapStyle === 'simple') return (
     <section className="inv-panel sm-wrap">
+      {shelvesAisle && <AisleShelves token={token} aisles={aisles} aisle={shelvesAisle} onPick={setShelvesAisleId} onClose={() => setShelvesAisleId(null)} />}
       <div className="sm-toolbar">
         {styleSwitch}
         <div className="sm-seg" role="group" aria-label="Camera view">
@@ -260,17 +268,27 @@ export default function FloorMap({ token, canEdit, toast }) {
         </div>
         <label className="sm-spawn"><input type="checkbox" checked={simpleNames} onChange={e => setSimpleNames(e.target.checked)} /> Names</label>
         <label className="sm-spawn"><input type="checkbox" checked={aisleSigns} onChange={e => setAisleSigns(e.target.checked)} /> Aisle numbers</label>
-        <span className="sm-hint">Drag to turn · scroll or pinch to zoom · right-drag to move · click a fixture to select it</span>
+        <span className="sm-hint">Drag to turn · scroll or pinch to zoom · right-drag to move · click an aisle or fixture to see its shelves</span>
       </div>
       <div className="sm-toolbar sm-toolbar--find">
         <MapProductFind token={token} map={map} aisles={aisles} onHighlight={h => { setProductHighlight(h); if (h) setAisleSigns(true) }} />
       </div>
+      <AisleContents token={token} aisles={aisles} picked={pickedAisles} onPick={setPickedAisles} />
       <div className="sm-stage sm-stage--sketch">
         {glError
           ? <div className="inv-alert">{glError}</div>
           : (
             <Suspense fallback={<div className="inv-empty">Loading 3D…</div>}>
-              <SimpleStoreMap map={map} selectedId={selectedId} onSelect={id => setSelectedId(id)} onError={setGlError} viewKind={simpleView.kind} viewNonce={simpleView.nonce} names={simpleNames} aisles={aisles} aisleSigns={aisleSigns} highlight={productHighlight} />
+              <SimpleStoreMap map={map} selectedId={selectedId}
+                onSelect={id => {
+                  setSelectedId(id)
+                  const onFixture = id ? aislesOnFixture(id) : []
+                  setPickedAisles(onFixture.map(a => a.id))
+                  if (onFixture.length) setShelvesAisleId(Number(onFixture[0].id))
+                }}
+                onAisle={id => { setSelectedId(null); setPickedAisles([id]); setShelvesAisleId(Number(id)) }}
+                pickedAisles={pickedAisles}
+                onError={setGlError} viewKind={simpleView.kind} viewNonce={simpleView.nonce} names={simpleNames} aisles={aisles} aisleSigns={aisleSigns} highlight={productHighlight} />
             </Suspense>
           )}
         {selected && (
@@ -279,6 +297,9 @@ export default function FloorMap({ token, canEdit, toast }) {
             <span>{selected.metadata.kind === 'gondola'
               ? <>{fmtFt(selected.dimensions.width)} ft main run · {GONDOLA.shoulderWidth} ft shoulders</>
               : <>{typeLabel(selected.type)} · {fmtFt(selected.dimensions.width)} × {fmtFt(selected.dimensions.depth)} ft</>}{selected.metadata.confirmed ? ' · measured' : ' · estimated'}</span>
+            {aislesOnFixture(selected.id).map(a => (
+              <button key={a.id} type="button" className="shv-back" onClick={() => setShelvesAisleId(Number(a.id))}>See shelves · {a.code}</button>
+            ))}
           </div>
         )}
       </div>

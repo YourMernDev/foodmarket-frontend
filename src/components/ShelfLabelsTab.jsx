@@ -51,7 +51,7 @@ function writeJson(key, value) {
 // (even an "active" one) is never printed on the label.
 const labelPrice = p => priceNum(p.normal_price)
 
-function productToLabel(p) {
+export function productToLabel(p) {
   return {
     productId: p.id,
     title: (p.description || '').trim(),

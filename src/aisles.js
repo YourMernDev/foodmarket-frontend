@@ -1,6 +1,6 @@
 // Shared helpers for Inventory → Aisles (the defined store aisles / warehouse
 // racks that Product Locations are picked or scanned from).
-import { parseSideSection, isAreaCode } from './aisleMap.js'
+import { parseSideSection, isAreaCode, findShelfLabel, shelfLabel } from './aisleMap.js'
 
 export const AISLE_TYPES = [
   { id: 'STORE', title: 'Store aisles', one: 'aisle', section: 'Section', shelf: 'Shelf' },
@@ -13,12 +13,14 @@ export const normalizeAisleCode = code => String(code || '').toUpperCase().repla
 
 // A scanned value → the defined aisle it names (+ the section, for a section strip), or an error message.
 // Aisle labels encode just the code (e.g. "A01"); an "AISLE:" / "AISLE-" prefix is tolerated.
-// Section strips encode "CODE/SECTION" (e.g. "2/R4" = aisle 2, right side, section 4).
+// Section strips encode "CODE/SECTION" (e.g. "2/R4" = aisle 2, right side, section 4). Shelf labels ("3B") name a shelf.
 export function resolveAisleScan(aisles, raw, type) {
   const full = normalizeAisleCode(raw).replace(/^AISLE[:-]/, '')
   const [code, secPart] = full.split('/')
   if (!code) return { error: 'Nothing was scanned.' }
   const hit = aisles.find(a => a.code === code)
+  const shelfHit = !hit && !secPart ? findShelfLabel(aisles, code) : null
+  if (shelfHit && (!type || shelfHit.aisle.location_type === type)) return shelfHit
   if (!hit) return { error: `“${String(raw).trim()}” is not a defined aisle code. Scan an aisle label from Inventory → Aisles, or pick from the list.` }
   if (!Number(hit.active)) return { error: `Aisle ${hit.code} is retired — pick another one.` }
   if (type && hit.location_type !== type) {
@@ -35,7 +37,7 @@ export function resolveAisleScan(aisles, raw, type) {
 // True when a scanned value looks like an aisle label or a section strip of a defined aisle.
 export function isAisleScan(aisles, raw) {
   const code = normalizeAisleCode(raw).replace(/^AISLE[:-]/, '').split('/')[0]
-  return !!code && (aisles || []).some(a => a.code === code)
+  return !!code && ((aisles || []).some(a => a.code === code) || !!findShelfLabel(aisles, code))
 }
 
 // "R4" → "Right · Section 4"; other section names are shown as they are.
@@ -62,9 +64,8 @@ export async function printSectionStrips(aisle) {
       doc.setFontSize(9); doc.text(isAreaCode(aisle.code) ? 'AREA' : 'AISLE', 1.05, top + 0.45, { align: 'center' })
       doc.setFontSize(aisle.code.length > 3 ? 22 : 34); doc.text(aisle.code, 1.05, top + 0.98, { align: 'center' })
       doc.setTextColor(20)
-      doc.setFontSize(22); doc.text(p ? (p.side === 'L' ? 'LEFT' : 'RIGHT') : 'SECTION', 1.95, top + 0.62)
-      doc.setFontSize(p ? 40 : 30); doc.text(p ? String(p.n) : sec, 1.95, top + 1.12)
-      if (p) { doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.setTextColor(90); doc.text('SECTION', 2.75, top + 1.1) }
+      doc.setFontSize(22); doc.text(p ? p.label.toUpperCase() : 'SECTION', 1.95, top + 0.62)
+      doc.setFontSize(p ? 40 : 30); doc.text(sec, 1.95, top + 1.12)
       const canvas = document.createElement('canvas')
       JsBarcode(canvas, `${aisle.code}/${sec}`, { format: 'CODE128', displayValue: false, margin: 0, height: 70, width: 2 })
       const ratio = canvas.width / canvas.height, bh = 0.72, bw = Math.min(3.9, bh * ratio)
@@ -151,12 +152,18 @@ export function locationLabelSigns(aisle, { aisleLabel = true, sections = true }
       const n = p ? p.n : /^\d{1,2}$/.test(sec) ? Number(sec) : null
       out.push({
         ...base,
-        subtitle: p ? (p.side === 'L' ? 'LEFT' : 'RIGHT') : area ? (aisle.name || '') : '',
-        price: n ? `SECTION ${n}` : String(sec).toUpperCase(),
+        subtitle: p ? p.label.toUpperCase() : area ? (aisle.name || '') : '',
+        price: !p && n ? `SECTION ${n}` : String(sec).toUpperCase(),
         upc: `${aisle.code}/${sec}`,
         title: `${unit} ${aisle.code} · ${sectionText(sec)}`,
       })
     }
   }
   return out
+}
+
+// Zebra label for one shelf (scans as its shelf label, e.g. "3B").
+export function shelfLocationSign(aisle, section, shelf) {
+  const label = shelfLabel(aisle, section, shelf)
+  return { priceStyle: 'location', unit: isAreaCode(aisle.code) ? 'AREA' : 'AISLE', brand: aisle.code, productId: `loc-${aisle.id}`, itemCode: '', subtitle: 'SHELF', price: label, upc: label, title: `Shelf ${label}` }
 }

@@ -4,7 +4,7 @@ import { PACKAGE_TYPES } from './ProductShipping.jsx'
 
 // Measure one product: package type, packed weight (lb) and box L × W × H (in).
 // Used on Inventory → Measurements and in Inventory Count's scan screen (staff-api
-// product-measurements.php). "Done" needs weight + all three sizes.
+// product-measurements.php). "Done" needs weight + all three sizes, or just the weight when "Weight is enough".
 
 const FIELDS = [
   ['ship_weight_lb', 'Weight', 'lb'],
@@ -18,12 +18,15 @@ export default function MeasureForm({ token, productId, have = {}, skipReasons =
   const [form, setForm] = useState(() => ({
     ...Object.fromEntries(FIELDS.map(([k]) => [k, val(have[k])])),
     ship_package_type: have.ship_package_type || '',
+    ship_weight_only: Number(have.ship_weight_only) === 1,
   }))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [skipping, setSkipping] = useState(false)
 
-  const missing = FIELDS.filter(([k]) => !(Number(form[k]) > 0)).map(([, label]) => label.toLowerCase())
+  const needed = form.ship_weight_only ? FIELDS.slice(0, 1) : FIELDS
+  const missing = needed.filter(([k]) => !(Number(form[k]) > 0)).map(([, label]) => label.toLowerCase())
+  const nothingTyped = FIELDS.every(([k]) => !(Number(form[k]) > 0))
 
   async function save(e) {
     e.preventDefault()
@@ -32,7 +35,7 @@ export default function MeasureForm({ token, productId, have = {}, skipReasons =
       const v = form[k].trim()
       if (v !== '' && (isNaN(Number(v)) || Number(v) < 0)) { setErr(`${label} must be a number.`); return }
     }
-    if (missing.length === FIELDS.length) { setErr('Type the measurements first.'); return }
+    if (nothingTyped) { setErr('Type the measurements first.'); return }
     setBusy(true); setErr('')
     const r = await saveProductMeasurements(token, productId, { ...form, from })
     setBusy(false)
@@ -66,9 +69,13 @@ export default function MeasureForm({ token, productId, have = {}, skipReasons =
           </select>
         </label>
       </div>
+      <label className="pm-weight-only">
+        <input type="checkbox" checked={form.ship_weight_only} onChange={e => setForm(f => ({ ...f, ship_weight_only: e.target.checked }))} />
+        <span><b>Weight is enough</b> — small item (jar, can, small pack), no sizes needed</span>
+      </label>
       <div className="pm-hint">
         Weigh it as it is (packed), sizes of the item or its box in inches.
-        {missing.length > 0 && missing.length < FIELDS.length && <> Still missing: <b>{missing.join(', ')}</b> (you can save part and finish later).</>}
+        {missing.length > 0 && missing.length < needed.length && <> Still missing: <b>{missing.join(', ')}</b> (you can save part and finish later).</>}
       </div>
       {err && <div className="pe-err">{err}</div>}
       {skipping ? (
@@ -79,7 +86,7 @@ export default function MeasureForm({ token, productId, have = {}, skipReasons =
         </div>
       ) : (
         <div className="pm-actions">
-          <button className="inv-btn primary" disabled={busy || missing.length === FIELDS.length}>{busy ? 'Saving…' : 'Save measurements'}</button>
+          <button className="inv-btn primary" disabled={busy || nothingTyped}>{busy ? 'Saving…' : 'Save measurements'}</button>
           {onCancel && <button type="button" className="inv-btn" disabled={busy} onClick={onCancel}>{cancelLabel}</button>}
           {skipReasons.length > 0 && onSkipped && <button type="button" className="inv-btn pm-skip-btn" disabled={busy} onClick={() => setSkipping(true)}>Doesn't need it…</button>}
         </div>

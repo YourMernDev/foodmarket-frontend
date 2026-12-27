@@ -40,6 +40,7 @@ export const FLOOR_KINDS = {
   cooler:      { label: 'Cooler',               depth: 3.5, height: 6.6, color: '#0ea5e9' },
   shelf:       { label: 'Shelving unit',        depth: 2.5, height: 6,   color: '#b45309' },
   gondola:     { label: 'Gondola shelving (both sides)', depth: 4, height: 5.5, color: '#b45309' }, // free-standing, stocked from both long faces — not backed against anything; GONDOLA below has its section/shoulder sizes
+  doubleshelf: { label: 'Double shelving (back to back)', depth: 4, height: 5.5, color: '#b45309' }, // two shelving units back to back, stocked from both sides
   bunker:      { label: 'Meat bunker (open-top island)', depth: 4, height: 3.6, color: '#0f172a' }, // dark open-top island, glass guards, centre divider, compartment end section — caseParts.js
   counter:     { label: 'Counter (deli)',       depth: 3.5, height: 3.6, color: '#94a3b8' },
   walkin:      { label: 'Walk-in freezer',      depth: 12,  height: 9,   color: '#7dd3fc' },
@@ -189,8 +190,8 @@ export function defaultFloorItems() {
     F('flr_produce', 'Produce', 'cooler', [1895, 270, 2000, 803], { dept: 'Produce', flush: true, y: MISC_Y + MISC_LEN, length: round1(planY(803) - (MISC_Y + MISC_LEN)), depth: 3.2, height: 6.8, note: 'Tall open refrigerated multi-deck case with the produce sign, on the left side wall right after the misc shelf. On the plan it stops before the deli area' }),
     // the produce side of the store
     F('flr_bunker', 'Produce bunker', 'cooler', [1672, 234, 1782, 745], { dept: 'Produce', center: true, depth: 4, height: 3.5, note: 'Low open bin table (potatoes, onions in mesh bags) parallel to the produce case. From the 2D plan, not measured' }),
-    F('flr_gond1', 'Gondola shelves', 'shelf', [1548, 234, 1611, 747], { dept: 'Grocery', center: true, depth: 2.5, height: 5.5 }),
-    F('flr_gond2', 'Gondola shelves (2nd row)', 'shelf', [1424, 236, 1486, 747], { dept: 'Grocery', center: true, depth: 2.5, height: 5.5, note: 'Not named on the plan; it has left–right arrows. Fitted to the building, not measured' }),
+    F('flr_gond1', 'Gondola shelves', 'doubleshelf', [1548, 234, 1611, 747], { dept: 'Grocery', center: true, depth: 4, height: 5.5 }),
+    F('flr_gond2', 'Gondola shelves (2nd row)', 'doubleshelf', [1424, 236, 1486, 747], { dept: 'Grocery', center: true, depth: 4, height: 5.5, note: 'Not named on the plan; it has left–right arrows. Fitted to the building, not measured' }),
     // checkout
     F('flr_reg3', 'Register 3', 'register', [1206, 259, 1342, 346], { dept: 'Checkout', type: 'register', center: true, depth: 5.5, height: 3.4 }),
     F('flr_reg2', 'Register 2', 'register', [1206, 447, 1342, 531], { dept: 'Checkout', type: 'register', center: true, depth: 5.5, height: 3.4 }),

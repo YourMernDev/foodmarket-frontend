@@ -73,6 +73,12 @@ function textSprite(text, sub = '', { size = 88 } = {}) {
 const sized = (sprite, w) => { sprite.scale.set(w, w / sprite.userData.aspect, 1); return sprite }
 
 // A hanging aisle sign: dark green card, "AISLE" on top, the big number below (like the real signs over each walkway).
+// "Sides A · B": the side letters an aisle's sections use.
+const sideLettersText = aisle => {
+  const letters = [...new Set((aisle.sections || []).map(sec => /^([A-Z])\d/i.exec(sec)?.[1]?.toUpperCase()).filter(Boolean))]
+  return letters.length ? `Sides ${letters.join(' · ')}` : ''
+}
+
 function aisleSignSprite(code, header = 'AISLE') {
   const W = 420, H = 300
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H
@@ -105,21 +111,21 @@ function aisleNodes(map, aisles) {
       if (!g) continue
       const header = String(a.name || 'AREA').toUpperCase().replace(/\s*\(.*?\)\s*/g, ' ').trim().slice(0, 18)
       const sign = sized(aisleSignSprite(a.code, header), 4.6)
-      sign.position.set(g.cx, g.top + 3.6, -g.cy); sign.userData.aisleSign = true; group.add(sign)
+      sign.position.set(g.cx, g.top + 3.6, -g.cy); sign.userData.aisleSign = true; sign.userData.aisleId = a.id; group.add(sign)
       continue
     }
     const w = aisleWalkway(map, a)
     if (!w) continue
     const r = w.rect, wx = r.x1 - r.x0, wy = r.y1 - r.y0
     const stripe = new THREE.Mesh(new THREE.PlaneGeometry(wx, wy), new THREE.MeshBasicMaterial({ color: '#7fd09a', transparent: true, opacity: 0.35, depthWrite: false }))
-    stripe.rotation.x = -Math.PI / 2; stripe.position.set(r.x0 + wx / 2, 0.03, -(r.y0 + wy / 2)); stripe.userData.aisleSign = true
+    stripe.rotation.x = -Math.PI / 2; stripe.position.set(r.x0 + wx / 2, 0.03, -(r.y0 + wy / 2)); stripe.userData.aisleSign = true; stripe.userData.aisleId = a.id; stripe.userData.stripe = true
     group.add(stripe)
     const sign = sized(aisleSignSprite(a.code), 5.2)
-    sign.position.set(w.cx, 10.5, -w.cy); sign.userData.aisleSign = true; group.add(sign)
+    sign.position.set(w.cx, 10.5, -w.cy); sign.userData.aisleSign = true; sign.userData.aisleId = a.id; group.add(sign)
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 6), new THREE.MeshBasicMaterial({ color: '#054737' }))
     pole.position.set(w.cx, 13, -w.cy); pole.userData.aisleSign = true; group.add(pole)
     const sx = w.axis === 'x' ? w.start + w.dir * 0.8 : w.cx, sy = w.axis === 'x' ? w.cy : w.start + w.dir * 0.8
-    const s1 = sized(textSprite('Section 1', `Aisle ${a.code} starts here`, { size: 70 }), 4.2)
+    const s1 = sized(textSprite(sideLettersText(a) || 'Section 1', `Aisle ${a.code} starts here`, { size: 70 }), 4.2)
     s1.position.set(sx, 1.4, -sy); s1.userData.aisleSign = true; group.add(s1)
   }
   return group
@@ -282,7 +288,7 @@ function highlightNodes(spots) {
   return group
 }
 
-export default function SimpleStoreMap({ map, selectedId, onSelect, onError, viewNonce = 0, viewKind = 'overview', names = true, aisles = [], aisleSigns = true, highlight = null }) {
+export default function SimpleStoreMap({ map, selectedId, onSelect, onError, viewNonce = 0, viewKind = 'overview', names = true, aisles = [], aisleSigns = true, highlight = null, onAisle = null, pickedAisles = [] }) {
   const hostRef = useRef(null)
   const stRef = useRef({})
   const key = useMemo(() => JSON.stringify({ b: map.building, s: map.segments, f: map.floor, fr: map.fromRight, o: allMapObjects(map).filter(o => o.visible === false).map(o => o.id), a: (aisles || []).map(a => [a.code, a.name, a.active, a.location_type, a.map_left, a.map_right]) }), [map, aisles])
@@ -323,7 +329,8 @@ export default function SimpleStoreMap({ map, selectedId, onSelect, onError, vie
       if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || !st.world) return
       const r = renderer.domElement.getBoundingClientRect()
       const rc = new THREE.Raycaster(); rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera)
-      const hit = rc.intersectObjects(st.world.children, true).find(i => i.object.isMesh && i.object.userData.id)
+      const hit = rc.intersectObjects(st.world.children, true).find(i => i.object.visible && ((i.object.isMesh && i.object.userData.id) || i.object.userData.aisleId))
+      if (hit && hit.object.userData.aisleId) { st.onAisle && st.onAisle(hit.object.userData.aisleId); return }
       st.onSelect && st.onSelect(hit ? hit.object.userData.id : null)
     }
     renderer.domElement.addEventListener('pointerdown', onDown); renderer.domElement.addEventListener('pointerup', onUp)
@@ -337,6 +344,7 @@ export default function SimpleStoreMap({ map, selectedId, onSelect, onError, vie
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   stRef.current.onSelect = onSelect
+  stRef.current.onAisle = onAisle
 
   // the store — rebuilt when the layout changes
   useEffect(() => {
@@ -365,6 +373,20 @@ export default function SimpleStoreMap({ map, selectedId, onSelect, onError, vie
     for (const g of st.world.children) if (g.userData.lineMat) g.userData.lineMat.color.set(g.userData.id === selectedId ? SELECTED : OUTLINE)
     st.dirty = true
   }, [selectedId, key])
+
+  // aisles picked in "Show what is in an aisle" (or by clicking) light up orange
+  useEffect(() => {
+    const st = stRef.current
+    if (!st.world) return
+    const picked = new Set((pickedAisles || []).map(String))
+    st.world.traverse(o => {
+      if (!o.userData.stripe) return
+      const on = picked.has(String(o.userData.aisleId))
+      o.material.color.set(on ? '#f59e0b' : '#7fd09a')
+      o.material.opacity = on ? 0.6 : 0.35
+    })
+    st.dirty = true
+  }, [pickedAisles, key])
 
   // product search highlight (kept outside the store group, so a layout rebuild doesn't drop it) + fly the camera there
   useEffect(() => {

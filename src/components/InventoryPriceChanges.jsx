@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import DateRangePicker from './DateRangePicker.jsx'
 import DataTable, { useTableColumns, useTableSort } from './DataTable.jsx'
-import { fetchPriceChanges, fetchLowMarginFollowup, fetchCostChanges, fetchInventoryVendors, fetchReceivingInvoices, fetchVendorPrices, fetchVendorComparePos } from '../api.js'
+import { fetchPriceChanges, fetchLowMarginFollowup, fetchCostChanges, fetchInventoryVendors, fetchReceivingInvoices, fetchVendorPrices, fetchVendorComparePos, shelfTagsRequest, savePriceKeep } from '../api.js'
 import { usePersistedView } from '../persistedView.js'
 import { lowMarginLimit } from '../marginListOpen.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
@@ -66,10 +67,13 @@ const FOLLOWUP_STATUS = {
   lowered: { label: 'Price lowered', cls: 'pc-badge bad' },
   unknown: { label: 'Not in POS', cls: 'pc-badge' },
 }
-// Still low = under 30% on today's POS retail (price not changed, raised but still low, lowered, not in POS).
-// Fixed = today's POS retail gives 30% or more. The page shows both lists, still-low first.
-const STATUS_CHIPS = [['split', 'Still low + fixed'], ['low', 'Still low'], ['fixed', 'Margin fixed'], ['all', 'All']]
+// Still low = under the minimum on today's POS retail. Price kept = left low on purpose, with a reason.
+// History = today's POS retail reaches the minimum (30%, dairy 25%).
+const STATUS_CHIPS = [['low', 'Still low'], ['kept', 'Price kept'], ['fixed', 'History (fixed)']]
+const KEEP_REASONS = ['Competitive item', 'Promo / sale item', 'Good sales history', 'Exceptional item', 'Other']
 const isFixedLine = l => l.current_margin !== null && l.current_margin !== undefined && Number(l.current_margin) >= lowMarginLimit(l.department)
+const isKeptLine = l => !!l.keep && !isFixedLine(l)
+const lineGroup = l => (isFixedLine(l) ? 'fixed' : l.keep ? 'kept' : 'low')
 
 // ── Low Margin ────────────────────────────────────────────────────────────────
 // The server returns every low-margin line in the chosen period; vendor, invoice,
@@ -112,7 +116,10 @@ function optionsFrom(lines, keyOf, labelOf) {
   return [...m.values()]
 }
 
-const lineStatus = l => isFixedLine(l) ? { label: 'Margin fixed', cls: 'pc-badge ok' } : l.status === 'raised' ? { label: 'Raised, still low', cls: 'pc-badge warn' } : (FOLLOWUP_STATUS[l.status] || FOLLOWUP_STATUS.unknown)
+const lineStatus = l => isFixedLine(l) ? { label: 'Margin fixed', cls: 'pc-badge ok' }
+  : l.keep ? { label: 'Price kept', cls: 'pc-badge' }
+  : l.status === 'raised' ? { label: 'Raised, still low', cls: 'pc-badge warn' }
+  : (FOLLOWUP_STATUS[l.status] || FOLLOWUP_STATUS.unknown)
 const num = v => (v === null || v === undefined || v === '' ? null : Number(v))
 const marginCell = (v, dept) => <span className={num(v) !== null && Number(v) < lowMarginLimit(dept) ? 'pc-low-margin' : undefined}>{pct(v)}</span>
 
@@ -125,8 +132,73 @@ const LOW_COLUMNS = [
   { id: 'marginThen', label: 'Margin then', align: 'right', width: 128, sortValue: l => num(l.margin_at_receiving), render: l => marginCell(l.margin_at_receiving, l.department) },
   { id: 'retailNow', label: 'Retail now', align: 'right', width: 120, sortValue: l => num(l.current_retail), render: l => money(l.current_retail) },
   { id: 'marginNow', label: 'Margin now', align: 'right', width: 124, sortValue: l => num(l.current_margin), render: l => marginCell(l.current_margin, l.department) },
-  { id: 'status', label: 'Status', width: 170, sortValue: l => lineStatus(l).label, render: l => { const st = lineStatus(l); return <><span className={st.cls}>{st.label}</span>{l.changed_at && <small>{dateUS(l.changed_at)}</small>}</> } },
 ]
+
+function statusColumn(canKeep, onKeep) {
+  return {
+    id: 'status',
+    label: 'Status',
+    width: 200,
+    sortValue: l => lineStatus(l).label,
+    render: l => {
+      const st = lineStatus(l)
+      const kept = isKeptLine(l)
+      return (
+        <>
+          <span className={st.cls}>{st.label}</span>
+          {l.changed_at && !kept && <small>{dateUS(l.changed_at)}</small>}
+          {kept && <small>{l.keep.reason}{l.keep.note ? ` — ${l.keep.note}` : ''}</small>}
+          {kept && <small>{[l.keep.by, dateUS(l.keep.at)].filter(Boolean).join(' · ')}</small>}
+          {!kept && !isFixedLine(l) && l.keep_expired && <small className="pc-low-margin">{l.keep_expired}</small>}
+          {canKeep && !kept && !isFixedLine(l) && l.current_retail != null && (
+            <button type="button" className="pc-keep-btn" onClick={e => { e.stopPropagation(); onKeep(l) }}>Keep price</button>
+          )}
+        </>
+      )
+    },
+  }
+}
+
+function KeepPriceModal({ line, onSave, onClose }) {
+  const [reason, setReason] = useState('')
+  const [note, setNote] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(e) {
+    e.preventDefault()
+    if (!reason) { setError('Choose why the price stays.'); return }
+    if (reason === 'Other' && !note.trim()) { setError('Write the reason.'); return }
+    setSaving(true)
+    setError('')
+    const problem = await onSave(reason, note.trim())
+    if (problem) { setSaving(false); setError(problem) }
+  }
+
+  return createPortal(
+    <div className="cm-backdrop" onClick={onClose}>
+      <form className="cm-modal pc-keep-modal" role="dialog" aria-label="Keep price" onClick={e => e.stopPropagation()} onSubmit={submit}>
+        <strong>Keep the price at {money(line.current_retail)}?</strong>
+        <p>{line.description} · margin {pct(line.current_margin)}</p>
+        <label className="drp-field"><span>Why stays the same?</span>
+          <select value={reason} autoFocus onChange={e => setReason(e.target.value)}>
+            <option value="">Choose a reason…</option>
+            {KEEP_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+          </select>
+        </label>
+        <label className="drp-field"><span>{reason === 'Other' ? 'Reason' : 'Note (optional)'}</span>
+          <input type="text" maxLength={255} value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. same price as the store down the road" />
+        </label>
+        {error && <div className="doc-upload-error">{error}</div>}
+        <div className="cm-actions">
+          <button type="button" className="cm-btn-cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="cm-btn-confirm" disabled={saving}>{saving ? 'Saving…' : 'Keep price'}</button>
+        </div>
+      </form>
+    </div>,
+    document.body
+  )
+}
 
 // Each list sorts on its own; both share the same shown/hidden columns.
 function LowTable({ columns, rows, empty }) {
@@ -151,38 +223,52 @@ function LowMarginReportInner({ session }) {
   const [department, setDepartment] = useState('')
   const [itemText, setItemText] = useState('')
   const item = useDebounced(itemText.trim().toLowerCase(), 200)
-  const [status, setStatus] = usePersistedView('inventory-low-margin-status-v2', 'split')
+  const [status, setStatus] = usePersistedView('inventory-low-margin-status-v3', 'low')
   const [lines, setLines] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [pdfBusy, setPdfBusy] = useState(false)
-  const cols = useTableColumns('inventory-low-margin', LOW_COLUMNS)
+  const [canKeep, setCanKeep] = useState(false)
+  const [keeping, setKeeping] = useState(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const cols = useTableColumns('inventory-low-margin', [...LOW_COLUMNS, statusColumn(canKeep, setKeeping)])
+
+  async function keepPrice(reason, note) {
+    const res = await savePriceKeep(session?.token, { line_id: keeping.line_id, reason, note })
+    if (!res.ok) return res.error || 'Could not save'
+    setKeeping(null)
+    setReloadKey(k => k + 1)
+    return ''
+  }
 
   const { from, to } = period === 'custom' ? { from: customFrom, to: customTo } : periodRange(period)
   const allTime = period === 'all' || (period === 'custom' && !customFrom && !customTo)
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
+    if (!reloadKey) setLoading(true)
     fetchLowMarginFollowup(session?.token, { from, to, all: allTime }).then(res => {
       if (cancelled) return
       setLoading(false)
       if (!res.ok) { setError(res.error || 'Could not load the low margin list.'); setLines([]); return }
       setError('')
       setLines(res.lines || [])
+      setCanKeep(!!res.canKeep)
     })
     return () => { cancelled = true }
-  }, [session?.token, from, to, allTime])
+  }, [session?.token, from, to, allTime, reloadKey])
 
-  // Each filter narrows the next: vendor → invoice; department and item apply on top.
-  const byVendor = vendor ? lines.filter(l => vendorKeyOf(l) === vendor) : lines
+  // The dropdowns list what the current status group has; each filter narrows the next.
+  const inGroup = useMemo(() => lines.filter(l => lineGroup(l) === status), [lines, status])
+  const byVendor = vendor ? inGroup.filter(l => vendorKeyOf(l) === vendor) : inGroup
   const byInvoice = invoice ? byVendor.filter(l => String(l.invoice_id) === invoice) : byVendor
-  const byDept = department ? byInvoice.filter(l => (l.department || '') === department) : byInvoice
-  const filtered = item
-    ? byDept.filter(l => [l.description, l.product_upc, l.item_code].some(v => String(v || '').toLowerCase().includes(item)))
-    : byDept
+  const matchesFilters = l => (!vendor || vendorKeyOf(l) === vendor)
+    && (!invoice || String(l.invoice_id) === invoice)
+    && (!department || (l.department || '') === department)
+    && (!item || [l.description, l.product_upc, l.item_code].some(v => String(v || '').toLowerCase().includes(item)))
+  const filtered = lines.filter(matchesFilters)
 
-  const vendorOptions = useMemo(() => optionsFrom(lines, vendorKeyOf, l => l.vendor_name || '—').sort((a, b) => a.label.localeCompare(b.label)), [lines])
+  const vendorOptions = useMemo(() => optionsFrom(inGroup, vendorKeyOf, l => l.vendor_name || '—').sort((a, b) => a.label.localeCompare(b.label)), [inGroup])
   const invoiceOptions = useMemo(() => optionsFrom(byVendor, l => String(l.invoice_id), l => `#${l.invoice_number || '—'} · ${dateUS(l.received_date)}${vendor ? '' : ` · ${l.vendor_name || ''}`}`)
     .sort((a, b) => String(b.sort.received_date).localeCompare(String(a.sort.received_date))), [byVendor, vendor])
   const deptOptions = useMemo(() => optionsFrom(byInvoice, l => l.department || '', l => l.department).sort((a, b) => a.label.localeCompare(b.label)), [byInvoice])
@@ -192,17 +278,16 @@ function LowMarginReportInner({ session }) {
   useEffect(() => { if (invoice && !invoiceOptions.some(o => o.value === invoice)) setInvoice('') }, [invoiceOptions, invoice])
   useEffect(() => { if (department && !deptOptions.some(o => o.value === department)) setDepartment('') }, [deptOptions, department])
 
-  const counts = useMemo(() => {
-    const fixed = filtered.filter(isFixedLine).length
-    return { all: filtered.length, split: filtered.length, low: filtered.length - fixed, fixed }
-  }, [filtered])
-  const stillLow = filtered.filter(l => !isFixedLine(l))
-  const fixedLines = filtered.filter(isFixedLine)
-  const shown = status === 'split' ? [...stillLow, ...fixedLines] : status === 'low' ? stillLow : status === 'fixed' ? fixedLines : filtered
-  const emptyText = filtered.length ? 'Nothing in this group.' : (vendor || invoice || department || item) ? 'No low-margin items match these filters.' : 'No low-margin items received in this period.'
+  const counts = { low: 0, kept: 0, fixed: 0 }
+  filtered.forEach(l => { counts[lineGroup(l)]++ })
+  const shown = filtered.filter(l => lineGroup(l) === status)
+  const anyFilter = vendor || invoice || department || item
+  const emptyText = anyFilter ? 'No items match these filters.'
+    : status === 'kept' ? 'No price has been kept on purpose.'
+    : status === 'fixed' ? 'No item has been fixed in this period yet.'
+    : 'Nothing is under its minimum margin. All done.'
   const invoiceCount = new Set(shown.map(l => l.invoice_id)).size
   const periodLabel = period === 'custom' ? (from || to ? 'the dates picked' : 'all time') : PERIODS.find(([id]) => id === period)?.[1]?.toLowerCase()
-  const anyFilter = vendor || invoice || department || item
 
   function clearFilters() { setVendor(''); setInvoice(''); setDepartment(''); setItemText('') }
 
@@ -219,10 +304,6 @@ function LowMarginReportInner({ session }) {
     if (!res.ok) setError(res.error)
   }
 
-  const lowTable = (list, empty) => loading
-    ? <div className="pc-summary">Loading…</div>
-    : <LowTable columns={cols.columns} rows={list} empty={empty} />
-
   return (
     <section className="inv-panel">
       <div className="inv-panel-head pc-head">
@@ -231,7 +312,7 @@ function LowMarginReportInner({ session }) {
       </div>
       <p className="pc-intro">
         Items under 30% margin (dairy: 25%) on received invoices, compared with today's Markt POS retail. Pick a period, then narrow it by vendor,
-        invoice or department. Once the price is changed in the POS and the margin reaches its minimum (30%, dairy 25%), the item moves from <em>Still low margin</em> to <em>Price changed — margin now OK</em> after the next sync.
+        invoice or department. Once the price is changed in the POS and the margin reaches its minimum (30%, dairy 25%), the item leaves this list after the next sync and is kept under <em>History</em>.
       </p>
       <div className="pc-toolbar">
         <label className="drp-field"><span>Period</span>
@@ -244,12 +325,12 @@ function LowMarginReportInner({ session }) {
         )}
         <label className="drp-field"><span>Vendor</span>
           <select value={vendor} onChange={e => { setVendor(e.target.value); setInvoice('') }}>
-            <option value="">All vendors ({lines.length})</option>
+            <option value="">All vendors ({inGroup.length})</option>
             {vendorOptions.map(o => <option key={o.value} value={o.value}>{o.label} ({o.count})</option>)}
           </select>
         </label>
         <label className="drp-field"><span>Invoice #</span>
-          <select value={invoice} onChange={e => setInvoice(e.target.value)} disabled={!invoiceOptions.length}>
+          <select data-two-line value={invoice} onChange={e => setInvoice(e.target.value)} disabled={!invoiceOptions.length}>
             <option value="">All invoices ({invoiceOptions.length})</option>
             {invoiceOptions.map(o => <option key={o.value} value={o.value}>{o.label} ({o.count})</option>)}
           </select>
@@ -275,14 +356,8 @@ function LowMarginReportInner({ session }) {
       </div>
       {!loading && <div className="pc-summary">{shown.length} item{shown.length === 1 ? '' : 's'} on {invoiceCount} invoice{invoiceCount === 1 ? '' : 's'} · received {periodLabel}{lines.length >= 5000 ? ' (first 5,000 — pick a shorter period)' : ''}</div>}
       {error && <div className="inv-alert">{error}</div>}
-      {status === 'split' ? (
-        <>
-          <h4 className="pc-subhead">Still low margin <span>{stillLow.length}</span></h4>
-          {lowTable(stillLow, 'Nothing is under 30% any more.')}
-          <h4 className="pc-subhead">Price changed — margin now OK <span>{fixedLines.length}</span></h4>
-          {lowTable(fixedLines, 'No item has reached 30% yet.')}
-        </>
-      ) : lowTable(shown, emptyText)}
+      {loading ? <div className="pc-summary">Loading…</div> : <LowTable columns={cols.columns} rows={shown} empty={emptyText} />}
+      {keeping && <KeepPriceModal line={keeping} onSave={keepPrice} onClose={() => setKeeping(null)} />}
     </section>
   )
 }
@@ -293,6 +368,7 @@ export default function InventoryPriceChanges({ session }) {
 }
 
 const PRICE_VIEWS = [
+  ['tags', 'Shelf tags'],
   ['invoices', 'Vendor cost'],
   ['vendors', 'Vendor comparison'],
   ['periods', 'Compare periods'],
@@ -312,7 +388,8 @@ function PriceChangesInner({ session }) {
           ))}
         </div>
       </div>
-      {view === 'pos' ? <PosPriceHistory session={session} />
+      {view === 'tags' ? <ShelfTagConfirms session={session} />
+        : view === 'pos' ? <PosPriceHistory session={session} />
         : view === 'vendors' ? <VendorComparison session={session} />
         : view === 'periods' ? <PeriodCompare session={session} />
         : view === 'history' ? <ItemHistoryView session={session} />
@@ -322,6 +399,61 @@ function PriceChangesInner({ session }) {
 }
 
 const DIRECTION_CHIPS = [['up', 'Went up'], ['down', 'Went down'], ['all', 'Both']]
+
+// Retail prices changed in Markt POS: someone puts the new tag on the shelf and confirms it.
+function ShelfTagConfirms({ session }) {
+  const token = session?.token
+  const [lists, setLists] = useState({ pending: [], done: [] })
+  const [view, setView] = useState('pending')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [savingId, setSavingId] = useState(null)
+
+  const load = useCallback(async () => {
+    const res = await shelfTagsRequest(token)
+    setLoading(false)
+    if (!res.ok) { setError(res.error || 'Could not load the list'); return }
+    setError('')
+    setLists({ pending: res.pending || [], done: res.done || [] })
+  }, [token])
+
+  useEffect(() => { load() }, [load])
+
+  async function confirm(row) {
+    setSavingId(row.id)
+    const res = await shelfTagsRequest(token, row.id)
+    if (res.ok) await load()
+    else setError(res.error || 'Could not save')
+    setSavingId(null)
+  }
+
+  const base = [
+    { id: 'item', label: 'Item', render: row => <><strong>{row.description || '—'}</strong><small>{row.product_upc}</small></> },
+    { id: 'old', label: 'Old price', align: 'right', width: 120, render: row => money(row.old_retail) },
+    { id: 'new', label: 'New price', align: 'right', width: 120, render: row => <strong>{money(row.new_retail)}</strong> },
+    { id: 'changed', label: 'Changed', width: 120, nowrap: true, render: row => dateUS(row.changed_at) },
+  ]
+  const columns = view === 'pending'
+    ? [...base, { id: 'do', label: 'Shelf tag', width: 190, render: row => (
+        <button type="button" className="inv-btn primary" disabled={savingId !== null} onClick={() => confirm(row)}>{savingId === row.id ? 'Saving…' : '✓ New tag is up'}</button>
+      ) }]
+    : [...base, { id: 'by', label: 'Confirmed', width: 190, render: row => <>{row.confirmed_by || '—'}<small>{dateUS(row.confirmed_at)}</small></> }]
+
+  return (
+    <>
+      <p className="pc-intro">Retail prices changed in Markt POS. Put the new tag on the shelf, then confirm it here. A price shows up after the next POS sync.</p>
+      <div className="pc-chips pc-status-row">
+        <button type="button" className={view === 'pending' ? 'active' : ''} onClick={() => setView('pending')}>Needs a tag <span>{lists.pending.length}</span></button>
+        <button type="button" className={view === 'done' ? 'active' : ''} onClick={() => setView('done')}>Confirmed <span>{lists.done.length}</span></button>
+      </div>
+      {error && <div className="inv-alert">{error}</div>}
+      {loading
+        ? <div className="pc-summary">Loading…</div>
+        : <DataTable columns={columns} rows={view === 'pending' ? lists.pending : lists.done} rowKey="id" minWidth={720}
+            emptyMessage={view === 'pending' ? 'Every changed price has its tag. All done.' : 'Nothing confirmed yet.'} />}
+    </>
+  )
+}
 
 function VendorCostChanges({ session }) {
   const [searchText, setSearchText] = useState('')

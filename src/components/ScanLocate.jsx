@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchInventoryProducts, fetchProductLocations, saveProductLocation, deleteProductLocation, fetchAisles } from '../api.js'
+import { fetchInventoryProducts, fetchProductLocations, saveProductLocation, deleteProductLocation, fetchAisles, fetchFamilyOf, saveFamilySpot, deleteFamilySpot } from '../api.js'
 import { AISLE_TYPES, aisleTypeOf, aisleLabel, resolveAisleScan, isAisleScan, sectionText } from '../aisles.js'
 import BarcodeScanner from './BarcodeScanner.jsx'
+import { shelfCountFor, shelfLabel, shelfOptions } from '../aisleMap.js'
 
 // Scan to locate — walk the store and record product locations without opening
 // each product. Every scan is either an aisle label (its code is one of
@@ -19,7 +20,7 @@ const stripZeros = v => digitsOf(v).replace(/^0+/, '')
 
 // The search ranks exact codes first, but also returns partial matches —
 // only take a result without asking when it's clearly the scanned item.
-function isExactHit(p, code) {
+export function isExactHit(p, code) {
   if (p.matched_alias_upc) return true
   const c = String(code).trim()
   if ([p.upc, p.plu, p.item_code].some(v => v && String(v) === c)) return true
@@ -29,10 +30,10 @@ function isExactHit(p, code) {
 
 // Some POS rows carry junk sizes like "False" / "0".
 const cleanSize = v => (v && !/^(false|null|0)$/i.test(String(v).trim()) ? v : '')
-const productName = p => [p.description || p.upc, cleanSize(p.size)].filter(Boolean).join(' · ')
+export const productName = p => [p.description || p.upc, cleanSize(p.size)].filter(Boolean).join(' · ')
 const spotText = (aisle, section, shelf) => {
   const t = aisleTypeOf(aisle.location_type)
-  return [aisleLabel(aisle), section ? `${t.section} ${section}` : '', shelf ? `${t.shelf} ${shelf}` : ''].filter(Boolean).join(' · ')
+  return [aisleLabel(aisle), section ? `${t.section} ${section}` : '', shelfLabel(aisle, section, shelf)].filter(Boolean).join(' · ')
 }
 const sameSpot = (loc, aisleId, section, shelf) =>
   Number(loc.aisle_id) === Number(aisleId) && (loc.section || '') === (section || '') && String(loc.shelf || '') === String(shelf || '')
@@ -40,6 +41,7 @@ const sameSpot = (loc, aisleId, section, shelf) =>
 export default function ScanLocate({ token, onClose }) {
   const [type, setType] = useState('STORE')
   const [sticky, setSticky] = useState(false)
+  const [wholeFamily, setWholeFamily] = useState(false)
   const [aisles, setAisles] = useState(null)
   const [aisleError, setAisleError] = useState('')
   const [product, setProduct] = useState(null) // scanned, waiting for an aisle
@@ -55,7 +57,7 @@ export default function ScanLocate({ token, onClose }) {
   // Scans are processed one at a time in arrival order; the handlers read the
   // latest state through this ref (a handheld can fire the next scan mid-request).
   const st = useRef({})
-  st.current = { type, sticky, aisles, product, aisle, section, shelf, log }
+  st.current = { type, sticky, wholeFamily, aisles, product, aisle, section, shelf, log }
   const chain = useRef(Promise.resolve())
   const lastScan = useRef({ code: '', at: 0 })
   const keySeq = useRef(0)
@@ -94,10 +96,11 @@ export default function ScanLocate({ token, onClose }) {
     const r = resolveAisleScan(s.aisles || [], code, s.type)
     if (r.error) { setNote({ kind: 'err', text: r.error }); return }
     const sec = r.section || ''
-    setAisle(r.aisle); setSection(sec); setShelf('')
-    st.current = { ...st.current, aisle: r.aisle, section: sec, shelf: '' }
-    if (s.product && !hasParts(r.aisle)) {
-      await save(s.product, r.aisle, '', '')
+    const scannedShelf = r.shelf || ''
+    setAisle(r.aisle); setSection(sec); setShelf(scannedShelf)
+    st.current = { ...st.current, aisle: r.aisle, section: sec, shelf: scannedShelf }
+    if (s.product && (scannedShelf || !hasParts(r.aisle))) {
+      await save(s.product, r.aisle, sec, scannedShelf)
       return
     }
     if (s.product && sec) setNote({ kind: 'ok', text: `${aisleLabel(r.aisle)} · ${sectionText(sec)} — tap a shelf, or Save.` })
@@ -165,6 +168,21 @@ export default function ScanLocate({ token, onClose }) {
         st.current = { ...st.current, product: null }
       }
     }
+    if (st.current.wholeFamily) {
+      setBusy('Saving…')
+      const found = await fetchFamilyOf(token, p.upc)
+      if (!found.ok) { setBusy(''); setNote({ kind: 'err', text: `${entry.name}: ${found.error}` }); return }
+      if (found.family) {
+        const saved = await saveFamilySpot(token, { kind: 'family', id: found.family.id, aisle_id: a.id, sections: sec ? [sec] : [], shelf: sh })
+        setBusy('')
+        if (!saved.ok) { setNote({ kind: 'err', text: `${found.family.name}: ${saved.error}` }); return }
+        const familyName = `${found.family.name} (family, ${found.family.product_count} items)`
+        const spotId = saved.spot_ids?.[0]
+        done({ status: spotId ? 'saved' : 'duplicate', id: spotId, name: familyName, family: true })
+        setNote(spotId ? { kind: 'ok', text: `Saved: ${familyName} → ${spot}` } : { kind: 'warn', text: `Already there: ${familyName} → ${spot}` })
+        return
+      }
+    }
     // Skip duplicates — already saved this session, or already on the product.
     if (st.current.log.some(e => e.status === 'saved' && e.upc === p.upc && sameSpot({ aisle_id: e.aisleId, section: e.section, shelf: e.shelf }, a.id, sec, sh))) {
       done({ status: 'duplicate' })
@@ -193,7 +211,7 @@ export default function ScanLocate({ token, onClose }) {
   async function undo(entry) {
     if (!entry.id) return
     setBusy('Undoing…')
-    const res = await deleteProductLocation(token, entry.id)
+    const res = entry.family ? await deleteFamilySpot(token, entry.id) : await deleteProductLocation(token, entry.id)
     setBusy('')
     if (!res.ok) { setNote({ kind: 'err', text: res.error || 'Could not undo' }); return }
     setLog(l => l.map(e => (e.key === entry.key ? { ...e, status: 'undone' } : e)))
@@ -205,7 +223,7 @@ export default function ScanLocate({ token, onClose }) {
     setSection(next)
     st.current = { ...st.current, section: next }
     // Last choice for this aisle → save the waiting product right away.
-    if (product && aisle && next && !(aisle.shelf_count > 0)) chain.current = chain.current.then(() => save(product, aisle, next, ''))
+    if (product && aisle && next && !(shelfCountFor(aisle, next) > 0)) chain.current = chain.current.then(() => save(product, aisle, next, ''))
   }
   function pickShelf(v) {
     const next = shelf === v ? '' : v
@@ -249,6 +267,10 @@ export default function ScanLocate({ token, onClose }) {
             <input type="checkbox" checked={sticky} onChange={e => setSticky(e.target.checked)} />
             Sticky {t.one}
           </label>
+          <label className="sl-check" title="If the scanned item has a product family, save the spot for every size / flavor in it">
+            <input type="checkbox" checked={wholeFamily} onChange={e => setWholeFamily(e.target.checked)} />
+            Whole family
+          </label>
         </div>
 
         {aisleError && <div className="sl-note err">⚠ {aisleError}</div>}
@@ -287,10 +309,10 @@ export default function ScanLocate({ token, onClose }) {
                     ))}
                   </div>
                 )}
-                {aisle.shelf_count > 0 && (
+                {shelfCountFor(aisle, section) > 0 && (
                   <div className="sl-chips">
-                    {Array.from({ length: aisle.shelf_count }, (_, i) => String(i + 1)).map(n => (
-                      <button key={n} type="button" className={shelf === n ? 'active' : ''} onClick={() => pickShelf(n)}>{t.shelf} {n}</button>
+                    {shelfOptions(aisle, section).map(option => (
+                      <button key={option.value} type="button" className={shelf === option.value ? 'active' : ''} onClick={() => pickShelf(option.value)}>{option.label}</button>
                     ))}
                   </div>
                 )}

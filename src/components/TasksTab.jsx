@@ -1,8 +1,10 @@
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useDismiss } from '../useDismiss.js'
-import { API_BASE, fetchOrders, fetchJobs as fetchTasks, createJob as apiCreateTask, updateJob as apiUpdateTask, deleteJob as apiDeleteTask, fetchJobActivity, fetchJobSessions, selfStartJob, fetchBundles, createBundle, updateBundle, deleteBundle, assignBundle, unassignBundle, uploadRequestPhoto } from '../api.js'
+import { API_BASE, fetchOrders, fetchJobs as fetchTasks, createJob as apiCreateTask, updateJob as apiUpdateTask, deleteJob as apiDeleteTask, fetchJobActivity, fetchJobSessions, selfStartJob, fetchBundles, createBundle, updateBundle, deleteBundle, assignBundle, unassignBundle, uploadRequestPhoto, floorWorkRequest, teamsRequest } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
+import DailyChecklist from './DailyChecklist.jsx'
+import { HelpingOthersCard, PersonPicker, QuestionsCard, ReportingGroups, TaskTeamActions, WaitingRequestsCard } from './TaskTeams.jsx'
 import { loadPdfLogo, drawPdfLogo } from '../pdfLogo.js'
 import { usePersistedView } from '../persistedView.js'
 
@@ -24,20 +26,20 @@ const WORK_ACTION_MODALS = {
   continue: { targetStatus: 'in_progress', title: 'Continue Task', question: 'What will you be working on?', placeholder: 'e.g. Continuing biryani preparation from where it was stopped.', required: true, confirmLabel: 'Continue Task' },
 }
 
-// Shown when the server answers that the person is already working on another task.
+// Shown when the person is already working on another task.
 function SwitchReasonField({ running, value, onChange }) {
   return (
-    <div style={{ marginTop: 10 }}>
-      <p style={{ fontWeight: 600, marginBottom: 6 }}>
-        You are already working on {running.length ? `"${running.join('", "')}"` : 'another task'}. It will be paused. Why are you switching? *
+    <div style={{ marginTop: 12, textAlign: 'left' }}>
+      <p style={{ margin: '0 0 4px', fontSize: 13 }}>
+        <strong>{running.length ? `“${running.join('”, “')}”` : 'Another task'}</strong> is running and will be paused.
       </p>
+      <p style={{ fontWeight: 600, margin: '8px 0 4px' }}>Why are you switching? *</p>
       <textarea
         style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid var(--border)', background: 'var(--surface2)', color: 'var(--text1)', font: 'inherit', resize: 'vertical', boxSizing: 'border-box' }}
-        placeholder="e.g. Truck arrived, unloading first"
+        placeholder="e.g. Manager asked me to unload the truck"
         value={value}
         onChange={e => onChange(e.target.value)}
         rows={2}
-        autoFocus
       />
     </div>
   )
@@ -334,14 +336,42 @@ function BoardCard({ task, assignLabel, deptLabel, done, onOpen }) {
   )
 }
 
-export default function TasksTab({ config, dept, session, access, adminOverride = false }) {
+export default function TasksTab({ config, dept, session, access, adminOverride = false, toast }) {
   const [tasks, setTasks] = useState(() => readJson(TASKS_KEY, []))
   const [active, setActive] = usePersistedView('tasks', 'active')
+  const [form, setForm] = useState(emptyForm)
+  const [jobNames, setJobNames] = useState([])
+  const [jobSuggestOpen, setJobSuggestOpen] = useState(false)
+
+  useEffect(() => {
+    if (active !== 'create' || !session?.token) return
+    floorWorkRequest(session.token, 'GET', '/joblist')
+      .then(data => setJobNames(data.jobs || []))
+      .catch(() => {})
+  }, [active, session?.token])
+
+  const deptJobNames = jobNames.filter((job, index) =>
+    (!form.departmentId || job.dept === form.departmentId) &&
+    jobNames.findIndex(other => other.name === job.name && (!form.departmentId || other.dept === form.departmentId)) === index
+  )
+  const jobSuggestions = deptJobNames
+    .filter(job => job.name !== form.title && job.name.toLowerCase().includes(form.title.trim().toLowerCase()))
+    .slice(0, 40)
+
+  function pickJobName(title) {
+    const job = deptJobNames.find(option => option.name === title)
+    setForm(current => ({
+      ...current,
+      title,
+      departmentId: current.departmentId || (job && assignableDepts.some(option => option.id === job.dept) ? job.dept : ''),
+      description: current.description || job?.details || '',
+    }))
+  }
+
   // Task Board: the task opened in the pop-up, the search box, the ⋮ More menu.
   const [openTaskId, setOpenTaskId] = useState(null)
   const [boardSearch, setBoardSearch] = useState('')
   const [moreMenu, setMoreMenu] = useState(false)
-  const [form, setForm] = useState(emptyForm)
   const [formNotice, setFormNotice] = useState('')
   const [completeModal, setCompleteModal] = useState(null)
   const [editingTask, setEditingTask] = useState(null)
@@ -394,7 +424,11 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   const canManageAll = isUnrestricted || access.has('jobs.manage')
   const canManageDept = canManageAll || access.has('jobs.manageDept')
   const canManageOtherDept = canManageAll || access.has('jobs.manageOtherDept')
-  const canCreate = canManageDept
+  const [team, setTeam] = useState(null)
+  const myMembers = team?.myMembers || []
+  const canSeeTeamTasks = canManageDept || myMembers.length > 0
+  const dailyOnly = !isUnrestricted && !access.has('jobs.viewSection')
+  const [startTaskId, setStartTaskId] = useState(null)
   const myDeptId = session?.dept || dept?.id || ''
   // The session object nests the employee under `session.employee` (see
   // handleLogin in App.jsx / Dashboard.jsx's own use of session.employee?.id)
@@ -405,14 +439,24 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   // matches happened to still work and masked it.
   const myEmployeeId = session?.employee?.id || session?.employeeId || ''
 
+  const reloadTeam = () => teamsRequest(session.token, 'GET').then(setTeam).catch(() => {})
+  const teamChanged = () => reloadTeam().then(() => window.dispatchEvent(new Event('tasks-changed')))
+  const view = dailyOnly ? 'daily' : active
+
   useEffect(() => {
     if (!hasBackend || !session?.token) return
-    fetchTasks(session.token).then(data => {
-      if (Array.isArray(data)) {
-        setTasks(data)
-        writeJson(TASKS_KEY, data)
-      }
-    }).catch(() => {})
+    const onTaskNew = () => {
+      reloadTasks()
+      reloadTeam()
+    }
+    window.addEventListener('orv-task-new', onTaskNew)
+    return () => window.removeEventListener('orv-task-new', onTaskNew)
+  }, [session?.token])
+
+  useEffect(() => {
+    if (!hasBackend || !session?.token) return
+    reloadTasks()
+    reloadTeam()
     if (canManageDept || canManageOtherDept) {
       fetchBundles(session.token).then(data => {
         if (Array.isArray(data)) setBundles(data)
@@ -852,7 +896,18 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   function canManageTask(task) {
     if (canManageAll) return true
     if (canManageDept && task.departmentId === myDeptId) return true
-    return false
+    return task.assignTo === 'employee' && myMembers.includes(task.employeeId)
+  }
+
+  // Tasks of the same person that are running now and would be paused by starting this one.
+  function runningFor(taskId) {
+    const task = tasks.find(t => t.id === taskId)
+    const personId = task?.assignTo === 'employee' ? task.employeeId : myEmployeeId
+    if (!personId) return []
+    return tasks.filter(t =>
+      t.id !== taskId && t.status !== 'done' && t.workStatus === 'in_progress' &&
+      (t.assignTo === 'employee' ? t.employeeId === personId : t.startedBy === personId)
+    )
   }
 
   // Used only by the standalone "Start Task" tab — independent of the
@@ -890,8 +945,8 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   }
 
   function reloadTasks() {
-    if (!hasBackend || !session?.token) return
-    fetchTasks(session.token).then(data => {
+    if (!hasBackend || !session?.token) return Promise.resolve()
+    return fetchTasks(session.token).then(data => {
       if (Array.isArray(data)) { setTasks(data); writeJson(TASKS_KEY, data) }
     }).catch(() => {})
   }
@@ -904,7 +959,19 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   }
 
   function openWorkActionModal(kind, taskId) {
-    setWorkActionModal({ kind, taskId, note: '', switchReason: '', needsSwitch: null, error: '', submitting: false })
+    const switching = WORK_ACTION_MODALS[kind].targetStatus === 'in_progress' ? runningFor(taskId).map(t => t.title) : []
+    setStartTaskId(taskId)
+    setWorkActionModal({ kind, taskId, note: '', switchReason: '', needsSwitch: switching.length ? switching : null, helper: '', error: '', submitting: false })
+  }
+
+  async function askHelperAfterPause(taskId, helperId) {
+    try {
+      await teamsRequest(session.token, 'POST', '/helpers', { jobId: taskId, employeeId: helperId })
+      window.dispatchEvent(new Event('orv-helpers-changed'))
+      toast?.success('Paused, and they were asked to help.')
+    } catch (err) {
+      toast?.warning(`Paused, but the help request was not sent: ${err.message}`)
+    }
   }
 
   async function submitWorkActionModal() {
@@ -916,12 +983,13 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       return
     }
     if (workActionModal.needsSwitch && !switchReason) {
-      setWorkActionModal(m => ({ ...m, error: 'Say why you are switching.' }))
+      setWorkActionModal(m => ({ ...m, error: 'Please say why you are switching.' }))
       return
     }
     setWorkActionModal(m => ({ ...m, submitting: true, error: '' }))
     try {
       await setWorkStatus(workActionModal.taskId, cfg.targetStatus, note, switchReason)
+      if (workActionModal.kind === 'pause' && workActionModal.helper) await askHelperAfterPause(workActionModal.taskId, workActionModal.helper)
       setWorkActionModal(null)
       loadTaskActivity(workActionModal.taskId)
     } catch (err) {
@@ -950,7 +1018,13 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   }
 
   function openSelfStartModal() {
-    setQuickStartModal({ title: '', note: '', error: '', submitting: false })
+    const switching = myEmployeeId
+      ? tasks.filter(t =>
+          t.status !== 'done' && t.workStatus === 'in_progress' &&
+          (t.assignTo === 'employee' ? t.employeeId === myEmployeeId : t.startedBy === myEmployeeId)
+        ).map(t => t.title)
+      : []
+    setQuickStartModal({ title: '', note: '', switchReason: '', needsSwitch: switching.length ? switching : null, error: '', submitting: false })
   }
 
   async function submitQuickStart() {
@@ -967,7 +1041,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
     }
     const switchReason = (m.switchReason || '').trim()
     if (m.needsSwitch && !switchReason) {
-      setQuickStartModal(x => ({ ...x, error: 'Say why you are switching.' }))
+      setQuickStartModal(x => ({ ...x, error: 'Please say why you are switching.' }))
       return
     }
     setQuickStartModal(x => ({ ...x, submitting: true, error: '' }))
@@ -975,6 +1049,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       const saved = await selfStartJob(session.token, { title, note, ...(switchReason ? { switchReason } : {}) })
       if (saved?.job) syncTasks(withPaused([saved.job, ...tasks], saved.paused))
       setQuickStartModal(null)
+      if (saved?.job) setStartTaskId(saved.job.id)
       if (saved?.job) loadTaskActivity(saved.job.id)
     } catch (err) {
       setQuickStartModal(x => ({ ...x, submitting: false, ...startProblem(err) }))
@@ -982,12 +1057,14 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   }
 
   const visibleTasks = useMemo(() => tasks.filter(task => {
+    if (task.help?.status === 'waiting' && task.employeeId === myEmployeeId) return false
+    if (task.assignTo === 'employee' && (team?.myMembers || []).includes(task.employeeId)) return true
     if (canManageAll) return true
     if (canManageDept && task.departmentId === myDeptId) return true
     if (task.assignTo === 'employee' && task.employeeId === myEmployeeId) return true
     if (task.assignTo === 'department' && task.departmentId === myDeptId) return true
     return false
-  }), [tasks, canManageAll, canManageDept, myDeptId, myEmployeeId])
+  }), [tasks, team, canManageAll, canManageDept, myDeptId, myEmployeeId])
 
   const activeTasks = visibleTasks.filter(t => t.status !== 'done')
   const doneTasks = visibleTasks.filter(t => t.status === 'done')
@@ -997,18 +1074,50 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   const regularDone = doneTasks.filter(t => t.type !== 'delivery')
   const urgentCount = regularActive.filter(t => t.priority === 'urgent').length
 
-  // The task shown on the standalone "Start Task" tab: the first active task
-  // assigned to me (or my department) that isn't already stopped/cancelled.
-  const startTaskCandidate = activeTasks.find(t => {
-    if (t.assignTo === 'employee' && t.employeeId === myEmployeeId) return true
-    if (t.assignTo === 'department' && t.departmentId === myDeptId) return true
-    return canManageTask(t)
-  }) || null
+  // Start Task tab: my running task first, then paused ones, then the rest of mine, then ones I manage.
+  const isMine = t => (t.assignTo === 'employee' && t.employeeId === myEmployeeId) || (t.assignTo === 'department' && t.departmentId === myDeptId)
+  const startOrder = t => {
+    if (!isMine(t)) return 3
+    if (t.workStatus === 'in_progress' && (t.assignTo === 'employee' || t.startedBy === myEmployeeId)) return 0
+    return t.workStatus === 'paused' ? 1 : 2
+  }
+  const startTaskChoices = activeTasks.filter(t => isMine(t) || canManageTask(t)).sort((a, b) => startOrder(a) - startOrder(b))
+  const startTaskCandidate = startTaskChoices.find(t => t.id === startTaskId) || startTaskChoices[0] || null
 
   const deptName = id => (config.departments || []).find(d => d.id === id)?.name || id
   const empName = id => {
     const e = allEmployees.find(e => e.id === id)
-    return e ? (e.displayName || `${e.firstName} ${e.lastName}`.trim()) : id
+    if (e) return e.displayName || `${e.firstName} ${e.lastName}`.trim()
+    return team?.people.find(person => person.id === id)?.name || id
+  }
+
+  const pickablePeople = team ? (canManageDept ? team.people : team.people.filter(person => myMembers.includes(person.id) || person.id === myEmployeeId)) : []
+
+  function assigneePicker(departmentId, employeeId, onPick) {
+    const chosen = team?.people.find(person => person.id === employeeId)
+    const needsAccept = chosen && departmentId && chosen.dept !== departmentId && !myMembers.includes(chosen.id) && chosen.id !== myEmployeeId
+    return (
+      <>
+        <PersonPicker
+          key={departmentId}
+          people={pickablePeople}
+          departments={team?.departments || []}
+          value={employeeId}
+          startDept={canManageDept ? departmentId : ''}
+          onChange={id => onPick(id, team.people.find(person => person.id === id)?.dept)}
+        />
+        {chosen && !chosen.seesTasks && (
+          <div style={{ fontSize: 12.5, color: 'var(--danger)', marginTop: 4 }}>
+            {chosen.name} does not have the Tasks section turned on, so they will not see this.
+          </div>
+        )}
+        {needsAccept && (
+          <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 4 }}>
+            {chosen.name} is from another department and has to accept the task first.
+          </div>
+        )}
+      </>
+    )
   }
 
   // Office "All Task Sessions" table: every task that has an actual work
@@ -1316,6 +1425,25 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                 onChange={value => setWorkActionModal(m => ({ ...m, switchReason: value }))}
               />
             )}
+            {workActionModal.kind === 'pause' && team && myEmployeeId && (
+              <div style={{ margin: '12px 0 16px', textAlign: 'left' }}>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                  Add someone to help? <span style={{ fontWeight: 400, color: 'var(--text3)' }}>(optional)</span>
+                </div>
+                <PersonPicker
+                  people={team.people.filter(person => person.id !== myEmployeeId)}
+                  departments={team.departments}
+                  value={workActionModal.helper || ''}
+                  onChange={helper => setWorkActionModal(m => ({ ...m, helper }))}
+                  placeholder="No, just pause"
+                />
+                {workActionModal.helper && (
+                  <button type="button" className="helper-remove" onClick={() => setWorkActionModal(m => ({ ...m, helper: '' }))}>
+                    Don't add anyone
+                  </button>
+                )}
+              </div>
+            )}
             {workActionModal.error && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{workActionModal.error}</div>}
             <div className="tc-confirm-btns">
               <button className="tc-confirm-ok" disabled={workActionModal.submitting} onClick={submitWorkActionModal}>
@@ -1385,13 +1513,10 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                 </label>
               </div>
               {editingTask.assignTo === 'employee' && (
-                <label>Employee
-                  <select value={editingTask.employeeId} onChange={e => setEditingTask({ ...editingTask, employeeId: e.target.value })}>
-                    <option value="">Select...</option>
-                    {(editingTask.departmentId ? assignableEmployees.filter(e => e.departmentId === editingTask.departmentId) : assignableEmployees)
-                      .map(e => <option key={e.id} value={e.id}>{e.displayName || `${e.firstName} ${e.lastName}`.trim()}</option>)}
-                  </select>
-                </label>
+                <div>Employee
+                  {assigneePicker(editingTask.departmentId, editingTask.employeeId, (employeeId, personDept) =>
+                    setEditingTask(current => ({ ...current, employeeId, departmentId: current.departmentId || personDept })))}
+                </div>
               )}
               <div className="task-edit-row">
                 <label>{editingTask.type === 'delivery' ? 'Delivery Date *' : 'Due Date'}
@@ -1428,11 +1553,24 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
         </div>
       )}
 
-      {/* Tabs */}
+      {team && (
+        <WaitingRequestsCard
+          session={session}
+          team={team}
+          onAnswered={() => Promise.all([reloadTasks(), reloadTeam()]).then(() => window.dispatchEvent(new Event('tasks-changed')))}
+        />
+      )}
+      {team && <HelpingOthersCard session={session} team={team} onChanged={teamChanged} />}
+      {team && <QuestionsCard session={session} team={team} onChanged={teamChanged} />}
+
+      {!dailyOnly && (
       <div className="tc-tabs tb-tabs">
         <button className={`tc-tab ${active === 'active' || active === 'create' ? 'active' : ''}`} onClick={() => setActive('active')}>
           Board
           {regularActive.length > 0 && <span className="nav-badge" style={{ marginLeft: 6 }}>{regularActive.length}</span>}
+        </button>
+        <button className={`tc-tab${active === 'daily' ? ' active' : ''}`} onClick={() => setActive('daily')}>
+          Daily
         </button>
         <button className={`tc-tab${active === 'delivery' ? ' active' : ''}`} onClick={() => setActive('delivery')}>
           🚚 Delivery
@@ -1447,6 +1585,11 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
         <button className={`tc-tab${active === 'startTask' ? ' active' : ''}`} onClick={() => setActive('startTask')}>
           ▶ Start Task
         </button>
+        {(team?.canEdit || team?.groups.length > 0) && (
+          <button className={`tc-tab${active === 'groups' ? ' active' : ''}`} onClick={() => { setActive('groups'); reloadTeam() }}>
+            Groups
+          </button>
+        )}
         {/* Completed + Trash live in ⋮ More to keep the tab row short. */}
         <div className="tb-more">
           <button className={`tc-tab${active === 'done' || active === 'trash' ? ' active' : ''}`} aria-haspopup="menu" aria-expanded={moreMenu}
@@ -1470,9 +1613,21 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
           )}
         </div>
       </div>
+      )}
+
+      {view === 'daily' && (
+        <DailyChecklist
+          session={session}
+          toast={toast}
+          departments={canManageAll ? config.departments || [] : []}
+          startDept={myDeptId}
+        />
+      )}
+
+      {view === 'groups' && team && <ReportingGroups session={session} team={team} reload={reloadTeam} />}
 
       {/* ── Active Tasks ───────────────────────────── */}
-      {(active === 'active' || active === 'create') && (
+      {(view === 'active' || view === 'create') && (
         <section className="timeclock-card tb-section">
           <div className="tb-toolbar">
             <div className="tb-title">
@@ -1502,7 +1657,18 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               </label>
             </div>
             )}
-            {canCreate && <button type="button" className="tb-new-btn" onClick={() => setActive('create')}>＋ New task</button>}
+            {canSeeTeamTasks && (
+              <button
+                type="button"
+                className="tb-new-btn"
+                onClick={() => {
+                  if (!canManageDept) setForm(current => ({ ...current, assignTo: 'employee', departmentId: myDeptId }))
+                  setActive('create')
+                }}
+              >
+                ＋ New task
+              </button>
+            )}
           </div>
 
           {(() => {
@@ -1534,7 +1700,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                       ))}
                       {col.tasks.length === 0 && (
                         <div className="tb-empty">
-                          {col.key === 'todo' ? (q ? 'Nothing matches.' : <>Nothing to do.{canCreate && <> <button type="button" className="tb-link" onClick={() => setActive('create')}>Add a task</button></>}</>)
+                          {col.key === 'todo' ? (q ? 'Nothing matches.' : <>Nothing to do.{canSeeTeamTasks && <> <button type="button" className="tb-link" onClick={() => setActive('create')}>Add a task</button></>}</>)
                             : col.key === 'doing' ? 'Nobody is working on a task right now.' : 'Nothing finished yet today.'}
                         </div>
                       )}
@@ -1573,13 +1739,22 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                 onReopen={isDone ? then(() => reopenTask(task.id)) : undefined}
                 onDelete={then(() => deleteTask(task.id))}
               />
+              {team && (
+                <TaskTeamActions
+                  key={task.id}
+                  session={session}
+                  team={team}
+                  taskId={task.id}
+                  onChanged={() => window.dispatchEvent(new Event('tasks-changed'))}
+                />
+              )}
             </div>
           </div>
         )
       })()}
 
       {/* ── Delivery ───────────────────────────────── */}
-      {active === 'delivery' && (
+      {view === 'delivery' && (
         <section className="timeclock-card">
           <div className="timeclock-card-head">
             <div>
@@ -1694,7 +1869,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* ── Create Task ────────────────────────────── */}
-      {active === 'create' && canCreate && (
+      {view === 'create' && canSeeTeamTasks && (
         <div className="tb-modal-overlay" onClick={() => setActive('active')}>
         <section className="timeclock-card tb-create-modal" onClick={e => e.stopPropagation()}>
           <div className="timeclock-card-head">
@@ -1712,13 +1887,31 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
           )}
 
           <form className="tc-admin-form tc-task-form" onSubmit={handleCreate}>
-            <label>Task Title *
-              <input
-                value={form.title}
-                onChange={e => setForm({ ...form, title: e.target.value })}
-                placeholder="e.g. Fix carts outside"
-              />
-            </label>
+            <div
+              className="jobpick"
+              onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setJobSuggestOpen(false) }}
+              onKeyDown={e => { if (e.key === 'Escape') setJobSuggestOpen(false) }}
+            >
+              <label>Task Title *
+                <input
+                  value={form.title}
+                  onChange={e => { pickJobName(e.target.value); setJobSuggestOpen(true) }}
+                  onFocus={() => setJobSuggestOpen(true)}
+                  placeholder="Search jobs…"
+                  autoComplete="off"
+                />
+              </label>
+              {jobSuggestOpen && jobSuggestions.length > 0 && (
+                <div className="jobpick-list">
+                  {jobSuggestions.map(job => (
+                    <button key={job.dept + job.name} type="button" onClick={() => { pickJobName(job.name); setJobSuggestOpen(false) }}>
+                      <span>{job.name}</span>
+                      <small>{deptName(job.dept)}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <label>Priority
               <select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })}>
                 <option value="normal">Normal</option>
@@ -1743,7 +1936,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
 
             <label>Assign To
               <select value={form.assignTo} onChange={e => setForm({ ...form, assignTo: e.target.value, employeeId: '' })}>
-                <option value="department">Whole Department</option>
+                {canManageDept && <option value="department">Whole Department</option>}
                 <option value="employee">Specific Employee</option>
               </select>
             </label>
@@ -1756,19 +1949,11 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               </select>
             </label>
             {form.assignTo === 'employee' ? (
-              <label>Employee *
-                <select value={form.employeeId} onChange={e => setForm({ ...form, employeeId: e.target.value })}>
-                  <option value="">Select employee...</option>
-                  {(form.departmentId
-                    ? assignableEmployees.filter(e => e.departmentId === form.departmentId)
-                    : assignableEmployees
-                  ).map(e => (
-                    <option key={e.id} value={e.id}>{e.displayName || `${e.firstName} ${e.lastName}`.trim()}</option>
-                  ))}
-                </select>
-              </label>
-            ) : <div />}
-            <div />
+              <div style={{ gridColumn: '1 / -1' }}>Employee *
+                {assigneePicker(form.departmentId, form.employeeId, (employeeId, personDept) =>
+                  setForm(current => ({ ...current, employeeId, departmentId: current.departmentId || personDept })))}
+              </div>
+            ) : <><div /><div /></>}
 
             <label>Due Date
               <input type="date" value={form.dueDate} onChange={e => setForm({ ...form, dueDate: e.target.value })} />
@@ -1829,7 +2014,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* ── Completed Tasks ────────────────────────── */}
-      {active === 'done' && (
+      {view === 'done' && (
         <section className="timeclock-card completed-section">
           <div className="timeclock-card-head">
             <div>
@@ -1867,7 +2052,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* ── Task Bundles ────────────────────────────── */}
-      {active === 'bundles' && canManageDept && (
+      {view === 'bundles' && canManageDept && (
         <section className="timeclock-card">
           <div className="timeclock-card-head">
             <div>
@@ -2217,7 +2402,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
 
       {/* ── Reassign Modal ─────────────────────────── */}
       {/* ── Trash ─────────────────────────────────── */}
-      {active === 'trash' && canManageDept && (
+      {view === 'trash' && canManageDept && (
         <section className="timeclock-card">
           <div className="timeclock-card-head">
             <h3>Deleted Tasks</h3>
@@ -2248,7 +2433,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* ── Start Task ──────────────────────────────── */}
-      {active === 'startTask' && (
+      {view === 'startTask' && (
         <section className="timeclock-card">
           <div className="timeclock-card-head">
             <div>
@@ -2369,6 +2554,15 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
                         )}
                       </div>
 
+                      {team && (
+                        <TaskTeamActions
+                          key={startTaskCandidate.id}
+                          session={session}
+                          team={team}
+                          taskId={startTaskCandidate.id}
+                          onChanged={() => window.dispatchEvent(new Event('tasks-changed'))}
+                        />
+                      )}
                       <TaskActivityList entries={taskActivity[startTaskCandidate.id]} loading={activityLoading} />
                     </>
                   )
@@ -2376,11 +2570,33 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               </div>
             </div>
           )}
+          {startTaskCandidate && startTaskChoices.length > 1 && (
+            <div style={{ padding: '0 20px 16px' }}>
+              <div className="sec-label" style={{ marginBottom: 6 }}>Other tasks ({startTaskChoices.length - 1})</div>
+              <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                {startTaskChoices.filter(t => t.id !== startTaskCandidate.id).map(t => (
+                  <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: '1px solid var(--border)' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600 }}>{t.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+                        {t.assignTo === 'employee' && t.employeeId ? empName(t.employeeId) : `${deptName(t.departmentId)} (whole dept)`}
+                        {' · '}
+                        {{ in_progress: 'Running', paused: 'Paused', stopped: 'Stopped', cancelled: 'Cancelled' }[t.workStatus] || 'Not started'}
+                      </div>
+                    </div>
+                    <button type="button" className="settings-secondary-btn" style={{ padding: '6px 14px', fontSize: 12 }} onClick={() => setStartTaskId(t.id)}>
+                      Open
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
       {/* ── Start Task: Start My Own Task ─────────────── */}
-      {active === 'startTask' && (
+      {view === 'startTask' && (
         <section className="timeclock-card" style={{ marginTop: 16 }}>
           <div className="timeclock-card-head">
             <div>
@@ -2432,7 +2648,7 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       )}
 
       {/* ── Start Task: Office View ──────────────────── */}
-      {active === 'startTask' && canManageDept && (
+      {view === 'startTask' && canManageDept && (
         <section className="timeclock-card" style={{ marginTop: 16 }}>
           <div className="timeclock-card-head">
             <div>
@@ -2621,13 +2837,8 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               {reassignModal.assignTo === 'employee' && (
                 <div style={{ marginBottom: 12 }}>
                   <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>Employee</label>
-                  <select className="form-input" value={reassignModal.employeeId} onChange={e => setReassignModal(p => ({ ...p, employeeId: e.target.value }))}>
-                    <option value="">Select employee…</option>
-                    {(reassignModal.departmentId
-                      ? assignableEmployees.filter(e => e.departmentId === reassignModal.departmentId)
-                      : assignableEmployees
-                    ).map(e => <option key={e.id} value={e.id}>{e.displayName || `${e.firstName} ${e.lastName}`}</option>)}
-                  </select>
+                  {assigneePicker(reassignModal.departmentId, reassignModal.employeeId, (employeeId, personDept) =>
+                    setReassignModal(current => ({ ...current, employeeId, departmentId: current.departmentId || personDept })))}
                 </div>
               )}
               {reassignNotice && <div style={{ color: 'var(--danger)', fontSize: 13, marginBottom: 8 }}>{reassignNotice}</div>}

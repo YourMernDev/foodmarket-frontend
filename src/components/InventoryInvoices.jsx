@@ -8,6 +8,7 @@ import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUpload
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import ReceivingImportModal from './ReceivingImportModal.jsx'
 import ItemLinkModal from './ItemLinkModal.jsx'
+import InvoiceNeedsDates, { useInvoiceUndated, undatedCountFor } from './InvoiceNeedsDates.jsx'
 import ReceivingVerify from './ReceivingVerify.jsx'
 import PosEntrySheet, { openPosEntryTab } from './PosEntrySheet.jsx'
 import InvoiceCorrect, { CorrectionHistory, openReopenInvoiceTab } from './InvoiceCorrect.jsx'
@@ -211,6 +212,8 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   }, [token, query, itemQuery, statusFilter, deliveryFilter, binView, vendorFilter, dateFrom, dateTo])
 
   useEffect(() => { load() }, [load])
+
+  const undated = useInvoiceUndated(token, binView ? [] : invoices.map(inv => inv.id))
 
   const openDetail = useCallback(async (id) => {
     setSelectedId(id)
@@ -456,7 +459,10 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   const summary = useMemo(() => buildPayableSummary(invoices), [invoices])
 
   const trackerColumns = useTableColumns('inventory-invoice-tracker', [
-    { id: 'number', label: 'Invoice #', locked: true, render: inv => <span className="inv-tr-number">{inv.invoice_number || '—'}</span> },
+    { id: 'number', label: 'Invoice #', locked: true, render: inv => {
+      const needDates = undatedCountFor(undated, inv.id)
+      return <><span className="inv-tr-number">{inv.invoice_number || '—'}</span>{needDates > 0 && <small title="Items still needing an expiration date">📅 {needDates} need a date</small>}</>
+    } },
     { id: 'vendor', label: 'Vendor', render: inv => inv.vendor_name || '—' },
     ...(itemQuery ? [{ id: 'matched', label: 'Matching items', render: inv => <span title={inv.matched_items || ''}>{inv.matched_items || '—'}</span> }] : []),
     { id: 'received', label: 'Received', render: inv => inv.receiving_date || inv.invoice_date || '—' },
@@ -798,6 +804,10 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
                       onCancel={cancelDocument}
                       onConfirm={onConfirmDocument}
                     />
+                  )}
+
+                  {!detail.invoice.deleted_at && (
+                    <InvoiceNeedsDates token={token} invoiceId={detail.invoice.id} version={correctVersion} onChanged={() => { refreshDetailFiles(); undated.reload() }} />
                   )}
 
                   {/* Line items */}

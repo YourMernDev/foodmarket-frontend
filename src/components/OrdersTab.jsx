@@ -1,3 +1,4 @@
+import { isWeightLine } from '../packedPrices.js'
 import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useCallback, useRef, useEffect } from 'react'
@@ -84,9 +85,9 @@ function money(value) {
 // Authoritative classification comes from the server (enrichCachedOrder /
 // resolvePricingModeForSkus in index.php), resolved against the Markt POS
 // product record's canonical 02-prefix scale barcode + portal override —
-// not from the WooCommerce SKU string. See item.weight_based.
+// plus items with no SKU that are sold by the tray ("2-3 lb"). See item.weight_based.
 function isWeightBasedOrderItem(order, item) {
-  return item.weight_based === true
+  return isWeightLine(item)
 }
 
 function itemKey(item, index) {

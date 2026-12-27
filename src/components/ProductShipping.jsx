@@ -30,11 +30,12 @@ export const PACKAGE_TYPES = [
 export const packageLabel = key => PACKAGE_TYPES.find(([k]) => k === key)?.[1] || ''
 export const isFragilePackage = key => !!PACKAGE_TYPES.find(([k]) => k === key)?.[2]
 
-const ALL_KEYS = [...FIELDS.map(([k]) => k), 'ship_package_type']
+const ALL_KEYS = [...FIELDS.map(([k]) => k), 'ship_package_type', 'ship_weight_only']
 
 const toForm = p => ({
   ...Object.fromEntries(FIELDS.map(([k]) => [k, p?.[k] == null ? '' : String(Number(p[k]))])),
   ship_package_type: p?.ship_package_type || '',
+  ship_weight_only: Number(p?.ship_weight_only) === 1,
 })
 
 export function describeShipping(p) {
@@ -303,6 +304,7 @@ export default function ProductShipping({ token, product, canEdit, onSaved, onCo
       ship_weight_lb: res.ship_weight_lb, ship_length_in: res.ship_length_in,
       ship_width_in: res.ship_width_in, ship_height_in: res.ship_height_in,
       ship_package_type: res.ship_package_type ?? null,
+      ship_weight_only: res.ship_weight_only ?? 0,
       shipping_updated_by: res.shipping_updated_by, shipping_updated_at: res.shipping_updated_at,
     }
     setForm(toForm(patch))
@@ -347,6 +349,14 @@ export default function ProductShipping({ token, product, canEdit, onSaved, onCo
             </label>
           ))}
         </div>
+        {canEdit ? (
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0', fontSize: 14 }}>
+            <input type="checkbox" checked={!!form.ship_weight_only} onChange={e => setForm(f => ({ ...f, ship_weight_only: e.target.checked }))} />
+            <span>Weight is enough (small item, no length / width / height needed)</span>
+          </label>
+        ) : form.ship_weight_only ? (
+          <div className="inv-loc-line" style={{ margin: '8px 0' }}>Weight is enough for this item.</div>
+        ) : null}
         {canEdit && (
           <div className="inv-loc-form-actions">
             {savedMsg && <span style={{ fontSize: 13, opacity: 0.75 }}>{savedMsg}</span>}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import InventoryAccountingPanel from './InventoryAccountingPanel.jsx'
 import RequisitionAccountingTab from './RequisitionAccountingTab.jsx'
+import OnlineOrderPrices from './OnlineOrderPrices.jsx'
 
 // Top-level "Accounting" section. Two technically-separate subsections:
 // Inventory Accounting (existing placeholder, relocated here unchanged — see
@@ -10,10 +11,12 @@ import RequisitionAccountingTab from './RequisitionAccountingTab.jsx'
 export default function AccountingTab({ config, dept, session, access, toast, deepLinkAccountingId, onDeepLinkConsumed }) {
   const canViewInventoryAccounting = access.has('inventory.view')
   const canViewRequisitionsAccounting = access.has('requisitionsAccounting.view')
+  const canViewOrderPrices = access.has('onlineOrders.viewItemPrice') || access.has('onlineOrders.viewTotal') || access.has('*')
 
   const subTabs = [
     canViewInventoryAccounting && { id: 'inventory', label: 'Inventory Accounting' },
     canViewRequisitionsAccounting && { id: 'requisitions', label: 'Requisitions Accounting' },
+    canViewOrderPrices && { id: 'online', label: 'Online Orders' },
   ].filter(Boolean)
 
   const [sub, setSub] = useState(() => (deepLinkAccountingId && canViewRequisitionsAccounting) ? 'requisitions' : (subTabs[0]?.id || 'inventory'))
@@ -37,6 +40,7 @@ export default function AccountingTab({ config, dept, session, access, toast, de
         </div>
       </div>
 
+      {sub === 'online' && canViewOrderPrices && <OnlineOrderPrices token={session?.token} access={access} />}
       {sub === 'inventory' && canViewInventoryAccounting && <InventoryAccountingPanel />}
       {sub === 'requisitions' && canViewRequisitionsAccounting && (
         <RequisitionAccountingTab

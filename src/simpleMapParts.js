@@ -64,6 +64,13 @@ export function simpleParts(f) {
       return gondolaParts({ id: f.id, x0, x1, depth: d, height: h }).filter(p => p.role !== 'product')
     case 'shelf':
       shelving(out, x0, x1, d, h); break
+    case 'doubleshelf': { // two shelving units back to back
+      shelving(out, x0, x1, d / 2, h)
+      const back = []
+      shelving(back, x0, x1, d / 2, h)
+      for (const part of back) out.push({ ...part, z: -d - part.z })
+      break
+    }
     case 'rack': { // movable wire bread racks: corner posts per ~3.3 ft rack, wire shelves
       const n = Math.max(1, Math.round(len / 3.3)), rw = len / n
       for (let i = 0; i < n; i++) {

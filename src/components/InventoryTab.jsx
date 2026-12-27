@@ -8,6 +8,8 @@ import InventoryInvoices from './InventoryInvoices.jsx'
 import InventoryExpiration from './InventoryExpiration.jsx'
 import InventoryMeasurements from './InventoryMeasurements.jsx'
 import InventoryAisles from './InventoryAisles.jsx'
+import InventoryFamilies from './InventoryFamilies.jsx'
+import BigBuys from './BigBuys.jsx'
 import InventoryPriceChanges, { LowMarginReport } from './InventoryPriceChanges.jsx'
 import VendorPriceCompare from './VendorPriceCompare.jsx'
 import MeatInventory from './MeatInventory.jsx'
@@ -269,33 +271,38 @@ function SmallButton({ children, onClick, tone = 'neutral', disabled, 'aria-labe
   )
 }
 
+const INVENTORY_TAB_GROUPS = [
+  ['catalog', 'Products', [['products', 'Products'], ['vendors', 'Vendors'], ['families', 'Families'], ['aisles', 'Aisles'], ['measurements', 'Measurements']]],
+  ['receiving', 'Receiving', [['receive', 'Receive Invoice'], ['invoices', 'Invoice Tracker'], ['pos_entry', 'POS Entry'], ['missing', 'Missing Items']]],
+  ['stock', 'Stock', [['count', 'Count'], ['expiration', 'Expiration'], ['returns', 'Returns / Damage'], ['case_links', 'Case Links']]],
+  ['pricing', 'Pricing & Sales', [['low_margin', 'Low Margin'], ['big_buys', 'Big Buys'], ['price_changes', 'Price Changes'], ['vendor_prices', 'Vendor Prices'], ['sales', 'Sales']]],
+]
+
 function InventoryTabs({ active, onChange, only, hide = [] }) {
-  const tabs = [
-    ['products', 'Products'],
-    ['vendors', 'Vendors'],
-    ['receive', 'Receive Invoice'],
-    ['invoices', 'Invoice Tracker'],
-    ['pos_entry', 'POS Entry'],
-    ['missing', 'Missing Items'],
-    ['case_links', 'Case Links'],
-    ['count', 'Count'],
-    ['returns', 'Returns / Damage'],
-    ['expiration', 'Expiration'],
-    ['measurements', 'Measurements'],
-    ['aisles', 'Aisles'],
-    ['low_margin', 'Low Margin'],
-    ['price_changes', 'Price Changes'],
-    ['vendor_prices', 'Vendor Prices'],
-    ['sales', 'Sales'],
-  ].filter(([id]) => (!only || only.includes(id)) && !hide.includes(id))
+  const groups = INVENTORY_TAB_GROUPS
+    .map(([id, label, tabs]) => [id, label, tabs.filter(([tab]) => (!only || only.includes(tab)) && !hide.includes(tab))])
+    .filter(([, , tabs]) => tabs.length)
+  const currentGroup = groups.find(([, , tabs]) => tabs.some(([tab]) => tab === active)) || groups[0]
+  const shownTabs = only ? groups.flatMap(group => group[2]) : currentGroup[2]
 
   return (
-    <div className="inv-tabs">
-      {tabs.map(([id, label]) => (
-        <button key={id} type="button" className={active === id ? 'active' : ''} onClick={() => onChange(id)}>
-          {label}
-        </button>
-      ))}
+    <div className="inv-tab-groups">
+      {!only && (
+        <div className="inv-group-row">
+          {groups.map(([id, label, tabs]) => (
+            <button key={id} type="button" className={currentGroup[0] === id ? 'active' : ''} onClick={() => { if (currentGroup[0] !== id) onChange(tabs[0][0]) }}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="inv-tabs inv-subtabs">
+        {shownTabs.map(([id, label]) => (
+          <button key={id} type="button" className={active === id ? 'active' : ''} onClick={() => onChange(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }
@@ -340,7 +347,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
   const canCount = adminOverride || access.has('inventory.count.do') || access.has('inventory.count.manage') || access.has('inventory.posEntry') || dept === 'manager'
   // Same toggles as pmCanView() in product-measurements.php (seeded in permissions.js).
   const canMeasurements = adminOverride || access.has('inventory.measurements.view') || access.has('inventory.measurements.enter') || dept === 'manager'
-  const shownActive = (detailsOnly && !DETAILS_TABS.includes(active)) || (active === 'aisles' && !canViewAisles) || (active === 'count' && !canCount) || (active === 'measurements' && !canMeasurements) ? 'products' : active
+  const shownActive = (detailsOnly && !DETAILS_TABS.includes(active)) || ((active === 'aisles' || active === 'families') && !canViewAisles) || (active === 'count' && !canCount) || (active === 'measurements' && !canMeasurements) ? 'products' : active
 
   function save(next, msg) {
     setData(next)
@@ -350,13 +357,6 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
       setTimeout(() => setMessage(''), 2400)
     }
   }
-
-  const stats = useMemo(() => {
-    const activeProducts = data.products.filter(p => p.active !== false).length
-    const qohValue = data.products.reduce((sum, p) => sum + portalQoh(p) * Number(p.currentCost || 0), 0)
-    const unpaid = data.invoices.filter(i => i.paymentStatus !== 'paid').reduce((sum, i) => sum + invoicePayable(i), 0)
-    return { activeProducts, qohValue, unpaid }
-  }, [data])
 
   return (
     <div className="inv-wrap">
@@ -385,14 +385,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         <MeatInventory session={session} canCreate={canReceive} canEdit={canReceive || canEditInvoices} />
       ) : (
         <>
-      {!detailsOnly && <div className="inv-stat-row">
-        <div><span>Products</span><strong>{stats.activeProducts}</strong></div>
-        <div><span>Vendors</span><strong>{data.vendors.filter(v => v.active !== false).length}</strong></div>
-        <div><span>Portal Value</span><strong>{money(stats.qohValue)}</strong></div>
-        <div><span>Unpaid Invoices</span><strong>{money(stats.unpaid)}</strong></div>
-      </div>}
-
-      <InventoryTabs active={shownActive} onChange={setActive} only={detailsOnly ? DETAILS_TABS : null} hide={[...(canViewAisles ? [] : ['aisles']), ...(canCount ? [] : ['count']), ...(canMeasurements ? [] : ['measurements'])]} />
+      <InventoryTabs active={shownActive} onChange={setActive} only={detailsOnly ? DETAILS_TABS : null} hide={[...(canViewAisles ? [] : ['aisles', 'families']), ...(canCount ? [] : ['count']), ...(canMeasurements ? [] : ['measurements'])]} />
 
       {shownActive === 'products' && (
         <InventoryProducts session={session} access={access} adminOverride={adminOverride} limited={detailsOnly} />
@@ -425,12 +418,14 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         />
       )}
       {shownActive === 'measurements' && <InventoryMeasurements session={session} />}
+      {shownActive === 'families' && <InventoryFamilies session={session} canPrint={adminOverride || access.has('shelfLabels.print')} />}
       {shownActive === 'aisles' && <InventoryAisles session={session} canManage={canManageAisles} />}
       {shownActive === 'pos_entry' && <PosEntryQueue session={session} />}
       {shownActive === 'missing' && <MissingItems session={session} />}
       {shownActive === 'case_links' && <CaseLinks session={session} />}
       {shownActive === 'count' && <InventoryCount session={session} />}
       {shownActive === 'low_margin' && <LowMarginReport session={session} />}
+      {shownActive === 'big_buys' && <BigBuys session={session} />}
       {shownActive === 'price_changes' && <InventoryPriceChanges session={session} />}
       {shownActive === 'vendor_prices' && <VendorPriceCompare session={session} />}
       {shownActive === 'sales' && <SalesPanel />}

@@ -113,8 +113,11 @@ export default function InventoryAisles({ session, canManage }) {
     if (!window.confirm(`Add these from the store map?\n\n${lines.join('\n')}\n\nSection 1 is the end nearest the registers. You can rename, change or delete any of them afterwards.`)) return
     setSaving(true); setError('')
     let latest = null
+    // Each new aisle takes the next free pair of side letters.
+    const usedSections = aisles.filter(a => a.active).flatMap(a => a.sections || [])
+    const nextSides = count => { const sides = sideSections(count, usedSections); usedSections.push(...sides); return sides }
     const jobs = [
-      ...plan.map(p => ({ label: `aisle ${p.code}`, body: { location_type: 'STORE', code: p.code, name: `Aisle ${p.code}`, sections: sideSections(p.w.sections), shelf_count: 5, sort_order: Number(p.code), map_left: p.w.leftId || '', map_right: p.w.rightId || '' } })),
+      ...plan.map(p => ({ label: `aisle ${p.code}`, body: { location_type: 'STORE', code: p.code, name: `Aisle ${p.code}`, sections: nextSides(p.w.sections), shelf_count: 5, sort_order: Number(p.code), map_left: p.w.leftId || '', map_right: p.w.rightId || '' } })),
       ...areas.map((a, i) => ({ label: `area ${a.code}`, body: { location_type: 'STORE', code: a.code, name: a.name, sections: numberSections(a.sections), shelf_count: 5, sort_order: 100 + i, map_left: a.ids[0] || '', map_right: a.ids[1] || '' } })),
     ]
     for (const j of jobs) {
@@ -181,7 +184,7 @@ export default function InventoryAisles({ session, canManage }) {
                 <span className="inv-aisle-and">{isAreaCode(form.code) ? 'sections' : 'sections a side'}</span>
                 {isAreaCode(form.code)
                   ? <button type="button" className="inv-btn" onClick={() => set('sections', numberSections(Math.min(40, Math.max(1, Number(form.per_side) || 1))).join(', '))}>Fill 1, 2, 3…</button>
-                  : <button type="button" className="inv-btn" onClick={() => set('sections', sideSections(Math.min(20, Math.max(1, Number(form.per_side) || 1))).join(', '))}>Fill L1… / R1…</button>}
+                  : <button type="button" className="inv-btn" onClick={() => set('sections', sideSections(Math.min(20, Math.max(1, Number(form.per_side) || 1)), aisles.filter(a => a.id !== form.id && a.active).flatMap(a => a.sections || [])).join(', '))}>Fill side letters</button>}
               </div>
             </div>
           )}

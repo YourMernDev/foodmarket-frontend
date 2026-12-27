@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchProductLocations, saveProductLocation, deleteProductLocation, fetchAisles } from '../api.js'
 import { aisleLabel, resolveAisleScan, sectionText } from '../aisles.js'
+import { shelfCountFor, shelfLabel, shelfOptions } from '../aisleMap.js'
 import BarcodeScanner from './BarcodeScanner.jsx'
 
 // Where a product physically sits — any number of STORE and WAREHOUSE spots
@@ -33,12 +34,14 @@ function locationTitle(loc) {
   return [
     loc.aisle_name ? `${loc.aisle} — ${loc.aisle_name}` : `${f.aisle} ${loc.aisle}`,
     loc.section ? (sectionText(loc.section) !== loc.section ? sectionText(loc.section) : `${f.section} ${loc.section}`) : '',
-    loc.shelf ? `${f.shelf} ${loc.shelf}` : '',
+    shelfLabel(loc, loc.section, loc.shelf),
   ].filter(Boolean).join(' · ')
 }
 
 export default function ProductLocations({ token, upc, canEdit, onCountsChange }) {
   const [locations, setLocations] = useState([])
+  const [inherited, setInherited] = useState([])
+  const [guide, setGuide] = useState([])
   const [aisles, setAisles] = useState(null) // null = not loaded yet
   const [aisleError, setAisleError] = useState('')
   const [aislesLoading, setAislesLoading] = useState(false)
@@ -61,13 +64,15 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
   useEffect(() => {
     setForm(null)
     setError('')
+    setInherited([])
+    setGuide([])
     if (!upc || !token) { setLocations([]); return }
     let alive = true
     setLoading(true)
     fetchProductLocations(token, upc).then(res => {
       if (!alive) return
       setLoading(false)
-      if (res.ok) setLocations(res.locations || [])
+      if (res.ok) { setLocations(res.locations || []); setInherited(res.inherited || []); setGuide(res.guide || []) }
       else { setLocations([]); setError(res.error || 'Could not load locations') }
     })
     return () => { alive = false }
@@ -190,12 +195,12 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
               </select>
             </label>
           )}
-          {chosen && chosen.shelf_count > 0 && (
+          {chosen && shelfCountFor(chosen, form.section) > 0 && (
             <label className="inv-field">
               <span>{t.fields.shelf}</span>
               <select className="inv-input" value={form.shelf} onChange={e => set('shelf', e.target.value)}>
                 <option value="">—</option>
-                {Array.from({ length: chosen.shelf_count }, (_, i) => String(i + 1)).map(n => <option key={n} value={n}>{n}</option>)}
+                {shelfOptions(chosen, form.section).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             </label>
           )}
@@ -221,6 +226,13 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
   return (
     <div className="inv-vendor-section">
       <div className="inv-subtitle">Product Locations</div>
+      {guide.map(note => (
+        <div className="inv-vendor-card" key={note.from}>
+          <div className="inv-vendor-name">{note.from}</div>
+          {note.todo && <div className="inv-loc-line">✅ {note.todo}</div>}
+          {note.why && <div className="inv-loc-line muted">Why: {note.why}</div>}
+        </div>
+      ))}
       {loading && <div className="inv-empty">Loading locations…</div>}
       {!loading && (
         <div className="inv-loc-columns">
@@ -229,7 +241,16 @@ export default function ProductLocations({ token, upc, canEdit, onCountsChange }
             return (
               <div className="inv-loc-column" key={t.id}>
                 <div className="inv-vendor-subhead">{t.title} · {list.length}</div>
-                {!list.length && <div className="inv-empty">No {t.title.toLowerCase()} location yet.</div>}
+                {!list.length && !inherited.some(loc => loc.location_type === t.id) && <div className="inv-empty">No {t.title.toLowerCase()} location yet.</div>}
+                {!list.length && inherited.filter(loc => loc.location_type === t.id).map(loc => (
+                  <div className="inv-vendor-card" key={`in-${loc.id}`}>
+                    <div className="inv-vendor-card-head">
+                      <span className="inv-vendor-badge">From {loc.inherited}</span>
+                      <span className="inv-vendor-name">{locationTitle(loc)}</span>
+                    </div>
+                    <div className="inv-loc-line muted">{loc.from} · change it in Inventory → Families</div>
+                  </div>
+                ))}
                 {list.map(loc => (
                   <div className={`inv-vendor-card${Number(loc.is_primary) === 1 ? ' is-primary' : ''}`} key={loc.id}>
                     <div className="inv-vendor-card-head">

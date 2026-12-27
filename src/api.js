@@ -392,6 +392,13 @@ function enrichOrder(o) {
   }
 }
 
+// One page of completed online orders (Accounting → Online Orders).
+export async function fetchCompletedOrders(token, page = 1) {
+  const data = await fetchWithRetry(`${API_BASE}/orders?wc_status=completed&wc_page=${page}`, { headers: authHeaders(token) })
+  if (!data?.orders) return { ok: false, orders: [], hasMore: false }
+  return { ok: true, orders: data.orders.map(o => { try { return enrichOrder(o) } catch { return null } }).filter(Boolean), hasMore: !!data.hasMore }
+}
+
 export async function triggerOrdersSync(token) {
   try {
     await fetch(`${API_BASE}/orders/sync`, { headers: authHeaders(token) })
@@ -1200,6 +1207,23 @@ export async function fetchCreditMemoEvidencePhotos(token, id) {
   }
 }
 
+async function creditMemoAction(token, id, action, body) {
+  try {
+    const res = await fetch(`${API_BASE}/credit-memos/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: authHeaders(token), body: JSON.stringify(body) })
+    return { ...(await safeJson(res)), ok: res.ok }
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+export const amendCreditMemo = (token, id, body) => creditMemoAction(token, id, 'amend', body)
+export const reopenCreditMemo = (token, id, body) => creditMemoAction(token, id, 'reopen', body)
+
+export async function fetchCreditMemoRevisions(token, id) {
+  try {
+    const res = await fetch(`${API_BASE}/credit-memos/${encodeURIComponent(id)}/revisions`, { headers: authHeaders(token) })
+    const data = await safeJson(res)
+    return res.ok && Array.isArray(data) ? { ok: true, rows: data } : { ok: false, error: data?.error }
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+
 export async function updateCreditMemo(token, id, updates) {
   try {
     const r = await fetch(`${API_BASE}/credit-memos/${id}`, {
@@ -1978,6 +2002,36 @@ export async function fetchJobSessions(token) {
   return Array.isArray(data) ? data : []
 }
 
+async function sectionRequest(section, fallback, token, method, path = '', body) {
+  const r = await fetch(`${API_BASE}/${section}${path}`, {
+    method,
+    headers: authHeaders(token),
+    body: body ? JSON.stringify(body) : undefined
+  })
+  const data = await safeJson(r)
+  if (!r.ok) throw new Error(data.error || fallback)
+  return data
+}
+
+export const floorWorkRequest = (token, method, path, body) =>
+  sectionRequest('floor-work', 'Could not save the floor work', token, method, path, body)
+
+export const checklistRequest = (token, method, path, body) =>
+  sectionRequest('checklists', 'Could not load the checklist', token, method, path, body)
+
+export const trainingRequest = (token, method, path, body) =>
+  sectionRequest('training', 'Could not load the training', token, method, path, body)
+
+export const teamsRequest = (token, method, path, body) =>
+  sectionRequest('teams', 'Could not load reporting groups', token, method, path, body)
+
+export function logFloorCount(token, label, startedAt) {
+  floorWorkRequest(token, 'POST', '/count', {
+    label,
+    seconds: Math.round((Date.now() - startedAt) / 1000)
+  }).catch(() => {})
+}
+
 export async function fetchJobActivity(token, id) {
   const r = await fetch(`${API_BASE}/jobs/${encodeURIComponent(id)}/activity`, { headers: authHeaders(token) })
   const data = await safeJson(r)
@@ -2075,7 +2129,7 @@ export async function clearHelpChat(token) {
 }
 
 // ─── Inventory (Markt POS catalog) ────────────────────────────────────────────
-export async function fetchInventoryProducts(token, { search = '', page = 1, limit = 50, department = '', vendor = '', portalOnly = false, multiVendor = false, posLookup = false } = {}) {
+export async function fetchInventoryProducts(token, { search = '', page = 1, limit = 50, department = '', vendor = '', portalOnly = false, multiVendor = false, posLookup = false, invoice = '', noPicture = false } = {}) {
   try {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) })
     if (search) params.set('search', search)
@@ -2084,6 +2138,8 @@ export async function fetchInventoryProducts(token, { search = '', page = 1, lim
     if (portalOnly) params.set('portal', '1')
     if (multiVendor) params.set('multi_vendor', '1')
     if (posLookup) params.set('pos_lookup', '1')
+    if (invoice) params.set('invoice', invoice)
+    if (noPicture) params.set('no_picture', '1')
     const res = await fetch(`${API_BASE}/inventory/products?${params}`, { headers: authHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
@@ -2545,10 +2601,94 @@ export async function fetchExpirationRecords(token, { q = '', status = '', vendo
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
-// Expiration → Needs a date: received invoice lines whose units have no expiration date
-export async function fetchUndatedReceiving(token, { days = 60, skipped = false } = {}) {
+async function inventoryResult(url, options) {
   try {
-    const res = await fetch(`${API_BASE}/inventory/expiration/undated?days=${days}${skipped ? '&skipped=1' : ''}`, { headers: authHeaders(token) })
+    const res = await fetch(url, options)
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
+const jsonPost = (token, body) => ({ method: 'POST', headers: authHeaders(token), body: JSON.stringify(body) })
+
+// Online Listings: GET a view (progress, tasks, settings…).
+export const fetchOnlineListingView = (token, view) =>
+  inventoryResult(`${API_BASE}/inventory/online-listings/${view}`, { headers: authHeaders(token) })
+
+// Online Listings: list with params, or POST an action with a body.
+export const onlineListingsRequest = (token, params = {}, action = '', body = null) =>
+  inventoryResult(
+    `${API_BASE}/inventory/online-listings${action ? `/${action}` : `?${new URLSearchParams(params)}`}`,
+    action ? jsonPost(token, body) : { headers: authHeaders(token) }
+  )
+
+export function uploadOnlineTaskPhoto(token, taskId, file) {
+  const form = new FormData()
+  form.append('id', taskId)
+  form.append('file', file)
+  return inventoryResult(`${API_BASE}/inventory/online-listings/task-photo`, {
+    method: 'POST',
+    headers: { Authorization: authHeaders(token).Authorization },
+    body: form
+  })
+}
+
+export async function fetchOnlineTaskPhotoUrl(token, taskId) {
+  try {
+    const res = await fetch(`${API_BASE}/inventory/online-listings/task-photo?id=${taskId}`, { headers: authHeaders(token) })
+    return res.ok ? URL.createObjectURL(await res.blob()) : null
+  } catch { return null }
+}
+
+export const bigBuysRequest = (token, { min = 3, days = 60 } = {}, body = null) =>
+  inventoryResult(`${API_BASE}/inventory/big-buys?min=${min}&days=${days}`, body ? jsonPost(token, body) : { headers: authHeaders(token) })
+
+export const shelfTagsRequest = (token, confirmId = null) =>
+  inventoryResult(`${API_BASE}/inventory/shelf-tags`, confirmId ? jsonPost(token, { id: confirmId }) : { headers: authHeaders(token) })
+
+export const savePriceKeep = (token, body) => inventoryResult(`${API_BASE}/inventory/price-keep`, jsonPost(token, body))
+
+// Product families and categories (Inventory → Families, Stock a shelf, map shelves).
+function familiesRequest(token, path, { method = 'GET', body } = {}) {
+  const suffix = path ? (path.startsWith('?') ? path : `/${path}`) : ''
+  return inventoryResult(`${API_BASE}/families${suffix}`, {
+    method,
+    headers: authHeaders(token),
+    body: body ? JSON.stringify(body) : undefined
+  })
+}
+
+export const fetchFamilies = token => familiesRequest(token, '')
+export const fetchFamilyMembers = (token, kind, id) => familiesRequest(token, `members?kind=${kind}&id=${id}`)
+export const matchFamilyProducts = (token, query) => familiesRequest(token, `match?q=${encodeURIComponent(query)}`)
+export const fetchFamilyOf = (token, upc) => familiesRequest(token, `of?upc=${encodeURIComponent(upc)}`)
+export const suggestFamilies = (token, search = '', offset = 0) =>
+  familiesRequest(token, `suggest?search=${encodeURIComponent(search)}&offset=${offset}`)
+export const createFamilyGroup = (token, body) => familiesRequest(token, 'group', { method: 'POST', body })
+export const updateFamilyGroup = (token, kind, id, body) => familiesRequest(token, `group/${kind}/${id}`, { method: 'PATCH', body })
+export const deleteFamilyGroup = (token, kind, id) => familiesRequest(token, `group/${kind}/${id}`, { method: 'DELETE' })
+export const addFamilyMembers = (token, kind, id, upcs) =>
+  familiesRequest(token, 'members', { method: 'POST', body: { kind, id, upcs } })
+export const removeFamilyMember = (token, kind, upc) =>
+  familiesRequest(token, 'members/remove', { method: 'POST', body: { kind, upc } })
+export const saveFamilySpot = (token, body) => familiesRequest(token, 'spots', { method: 'POST', body })
+export const deleteFamilySpot = (token, spotId) => familiesRequest(token, `spots/${spotId}`, { method: 'DELETE' })
+export const fetchShelfFamilies = (token, aisleId) => familiesRequest(token, `shelf?aisle_id=${aisleId}`)
+export const saveShelfLayout = (token, aisleId, sections) =>
+  familiesRequest(token, 'shelf-layout', { method: 'POST', body: { aisle_id: aisleId, sections } })
+export const fetchShelfStock = (token, aisleId, section, shelf) =>
+  familiesRequest(token, `shelf-stock?aisle_id=${aisleId}&section=${encodeURIComponent(section)}&shelf=${shelf}`)
+export const saveShelfStock = (token, body) => familiesRequest(token, 'shelf-stock', { method: 'POST', body })
+
+export const readWebsitePictures = (token, page, since = '') =>
+  inventoryResult(`${API_BASE}/inventory/pictures`, jsonPost(token, { page, since }))
+
+// Expiration → Needs a date: received invoice lines whose units have no expiration date
+export async function fetchUndatedReceiving(token, { days = 60, skipped = false, invoices = [] } = {}) {
+  try {
+    const invoiceFilter = invoices.length ? `&invoices=${invoices.join(',')}` : ''
+    const res = await fetch(`${API_BASE}/inventory/expiration/undated?days=${days}${skipped ? '&skipped=1' : ''}${invoiceFilter}`, { headers: authHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
     return data
@@ -3251,6 +3391,7 @@ export const fetchFinanceInvoices = (token, params) => financeCall(token, `invoi
 export const fetchFinanceVendors = token => financeCall(token, 'vendors')
 export const saveFinanceInvoice = (token, id, fields) => financeCall(token, id ? `invoices/${id}` : 'invoices', { method: id ? 'PATCH' : 'POST', body: fields })
 export const deleteFinanceInvoice = (token, id) => financeCall(token, `invoices/${id}`, { method: 'DELETE' })
+export const financeInvoiceCredit = (token, invoiceId, creditId, action) => financeCall(token, `invoices/${invoiceId}/credits/${creditId}`, { method: 'POST', body: { action } })
 export const fetchFinanceDocuments = (token, invoiceId) => financeCall(token, `invoices/${invoiceId}/documents`)
 export const deleteFinanceDocument = (token, invoiceId, docId) => financeCall(token, `invoices/${invoiceId}/documents/${docId}`, { method: 'DELETE' })
 
@@ -3671,6 +3812,7 @@ export const linkMissingItem = (token, lineId, upc, how = 'pick', edits) => miss
 export const previewMissingLink = (token, lineId, upc) => missingItemsCall(token, `${lineId}/preview`, { method: 'POST', body: { upc } })
 export const undoMissingLink = (token, lineId) => missingItemsCall(token, `${lineId}/undo`, { method: 'POST' })
 export const markMissingNotProduct = (token, lineId, note) => missingItemsCall(token, `${lineId}/not-product`, { method: 'POST', body: { note } })
+export const markMissingBulk = (token, lineId, note, kitchen) => missingItemsCall(token, `${lineId}/bulk`, { method: 'POST', body: { note, kitchen } })
 export const reopenMissingItem = (token, lineId) => missingItemsCall(token, `${lineId}/reopen`, { method: 'POST' })
 
 // ── Inventory → Case Links: case / box ↔ single, entered in Markt POS by hand (case-links.php) ──
