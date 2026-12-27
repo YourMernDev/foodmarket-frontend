@@ -60,3 +60,16 @@ export function packedRows(order, substitutions) {
     return { key, name: item.name, ...packedLine(item, index, { subStatus: sub?.status, checkedItems, packages: fulfillment.packages, manualPrices: fulfillment.manual_prices }) }
   })
 }
+
+// Cutting choices from a tray line's selections ("Cut: 8 pieces"), without the tray-size option.
+export function cutInstructions(selections) {
+  return (selections || [])
+    .filter(selection => !trayRange([selection]))
+    .map(selection => {
+      const value = String(selection.value || '').replace(/\s*\(\s*\+[^)]*\)/g, '').replace(/\b(\d+)\s*pcs?\b\.?/gi, '$1 pieces').trim()
+      const label = String(selection.label || '').trim()
+      if (!value) return ''
+      return !label || /instruction|cut/i.test(label) ? value : `${label}: ${value}`
+    })
+    .filter(Boolean)
+}
