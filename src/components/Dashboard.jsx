@@ -29,6 +29,7 @@ const CustomersTab = lazy(() => import('./CustomersTab.jsx'))
 const RefundsTab = lazy(() => import('./RefundsTab.jsx'))
 const NewsletterTab = lazy(() => import('./NewsletterTab.jsx'))
 const ResourcesHome = lazy(() => import('./ResourcesHome.jsx'))
+const OnlineListingsTab = lazy(() => import('./OnlineListingsTab.jsx'))
 const InventoryCount = lazy(() => import('./InventoryCount.jsx'))
 const AvailabilityTab = lazy(() => import('./AvailabilityTab.jsx'))
 const MessagesTab = lazy(() => import('./MessagesTab.jsx'))
@@ -185,6 +186,7 @@ const TABS = [
   { id: 'floor', label: 'Floor Operations', icon: 'M1 22h22M3 22V10l9-6 9 6v12M8 22V14h8v8', adminOnly: false, kitchenOnly: false, permKey: 'floor' },
   { id: 'signs', label: 'Signs', icon: 'M4 4h16v12H4zM8 20h8M12 16v4M7 8h6M7 11h10', adminOnly: false, kitchenOnly: false, permKey: 'signs' },
   { id: 'shelflabels', label: 'Shelf Labels', icon: 'M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8zM7 7h.01', adminOnly: false, kitchenOnly: false, permKey: 'shelfLabels' },
+  { id: 'onlinelistings', label: 'Online Listings', icon: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20', adminOnly: false, kitchenOnly: false, permKey: 'onlineListings' },
   { id: 'wastage', label: 'Kitchen Wastage', icon: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6', adminOnly: false, kitchenOnly: false, permKey: 'wastage' },
   { id: 'dailyreturn', label: 'Daily Return', icon: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11', adminOnly: false, kitchenOnly: false, permKey: 'wastage' },
   { id: 'creditmemo', label: 'Credit Memo', icon: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M9 13h6M9 17h4', adminOnly: false, kitchenOnly: false },
@@ -207,7 +209,7 @@ const TABS = [
 // entry shows as a plain item. Entries not listed in any group stay top-level
 // in TABS order (My Dashboard first, Help last).
 const NAV_GROUPS = [
-  { id: 'g-orders', label: 'Orders', icon: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0', items: ['orders', 'customers', 'newsletter', 'customerinbox', 'catering'] },
+  { id: 'g-orders', label: 'Orders', icon: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0', items: ['orders', 'onlinelistings', 'customers', 'newsletter', 'customerinbox', 'catering'] },
   { id: 'g-requests', label: 'Requests', icon: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4', items: ['reqs', 'new', 'po'] },
   { id: 'g-team', label: 'Team', icon: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75', items: ['availability', 'messages', 'timeclock', 'jobs'] },
   { id: 'g-store', label: 'Store', icon: 'M3 9l1-5h16l1 5M3 9h18v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM9 21v-6h6v6', items: ['inventory', 'count', 'floor', 'signs', 'shelflabels', 'dailyreturn'] },
@@ -242,7 +244,7 @@ function toDeptIds(req) {
 const TAB_ROUTES = {
   mydash: '/', home: '/', orders: '/orders', reqs: '/requisitions', new: '/new-request',
   po: '/purchase-orders', catering: '/catering', balance: '/balance-sheet',
-  timeclock: '/time-clock', inventory: '/inventory', count: '/count', floor: '/floor', signs: '/signs', shelflabels: '/shelf-labels', wastage: '/wastage', dailyreturn: '/daily-return',
+  timeclock: '/time-clock', inventory: '/inventory', count: '/count', floor: '/floor', signs: '/signs', shelflabels: '/shelf-labels', onlinelistings: '/online-listings', wastage: '/wastage', dailyreturn: '/daily-return',
   creditmemo: '/credit-memo', jobs: '/tasks', help: '/help', resources: '/resources', settings: '/settings',
   accounting: '/accounting', finance: '/finance', pettycash: '/petty-cash', receipts: '/receipts', customers: '/customers', newsletter: '/newsletter', refunds: '/refunds', availability: '/schedule', messages: '/messages', customerinbox: '/customer-inbox', security: '/security',
 }
@@ -358,6 +360,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const canViewFloor = access.has('floor.viewSection')
   const canViewSigns = access.has('signs.viewSection')
   const canViewShelfLabels = access.has('shelfLabels.viewSection')
+  const canViewOnlineListings = access.has('onlineListings.viewSection')
   const canViewCustomerInbox = access.has('customerInbox.viewSection')
   const canViewSecurity = access.has('security.viewSection')
   const canViewFinance = access.has('finance.viewSection')
@@ -808,6 +811,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     floor: 'Floor Operations',
     signs: 'Signs',
     shelflabels: 'Shelf Labels',
+    onlinelistings: 'Online Listings',
     wastage: 'Kitchen Wastage',
     dailyreturn: 'Daily Return',
     creditmemo: 'Credit Memo',
@@ -841,6 +845,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     count:     { bg: 'rgba(5,71,55,0.13)',     color: '#054737' },
     signs:     { bg: 'rgba(234,88,12,0.13)',   color: '#ea580c' },
     shelflabels:{ bg: 'rgba(55,123,72,0.13)',  color: '#377b48' },
+    onlinelistings: { bg: 'rgba(55,123,72,0.13)', color: '#377b48' },
     wastage:   { bg: 'rgba(249,115,22,0.13)',  color: '#f97316' },
     dailyreturn:{ bg: 'rgba(236,72,153,0.13)', color: '#ec4899' },
     creditmemo:{ bg: 'rgba(59,130,246,0.13)',  color: '#3b82f6' },
@@ -879,6 +884,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     if (t.id === 'floor' && !canViewFloor) return false
     if (t.id === 'signs' && !canViewSigns) return false
     if (t.id === 'shelflabels' && !canViewShelfLabels) return false
+    if (t.id === 'onlinelistings' && !canViewOnlineListings) return false
     if (t.id === 'customerinbox' && !canViewCustomerInbox) return false
     if (t.id === 'security' && !canViewSecurity) return false
     if (t.id === 'finance' && !canViewFinance) return false
@@ -1174,6 +1180,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
                 if (t.id === 'inventory' && !canViewInventory) return null
                 if (t.id === 'signs' && !canViewSigns) return null
                 if (t.id === 'shelflabels' && !canViewShelfLabels) return null
+                if (t.id === 'onlinelistings' && !canViewOnlineListings) return null
                 if (t.id === 'customerinbox' && !canViewCustomerInbox) return null
                 if (t.id === 'security' && !canViewSecurity) return null
                 if (t.id === 'finance' && !canViewFinance) return null
@@ -1336,6 +1343,12 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
             canViewSigns
               ? <SignsTab key={refreshKey} config={config} session={session} access={access} toast={toast} />
               : <div className="cm-empty">You don't have access to Signs. Ask an admin to enable it for your access level.</div>
+          )}
+
+          {tab === 'onlinelistings' && (
+            canViewOnlineListings
+              ? <OnlineListingsTab key={refreshKey} session={session} />
+              : <div className="cm-empty">You don't have access to Online Listings. Ask an admin to enable it for your access level.</div>
           )}
 
           {tab === 'shelflabels' && (

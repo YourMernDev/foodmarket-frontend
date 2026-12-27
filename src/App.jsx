@@ -248,6 +248,14 @@ const DEFAULT_CONFIG = {
       ],
     },
     {
+      id: 'onlineListings',
+      label: 'Online Listings',
+      permissions: [
+        { id: 'onlineListings.viewSection', label: 'Show Online Listings in the menu' },
+        { id: 'onlineListings.manage', label: 'Change online listing rules and which items are sold online' },
+      ],
+    },
+    {
       id: 'shelfLabels',
       label: 'Shelf Labels',
       permissions: [
@@ -673,6 +681,11 @@ function normalizeRolePermissions(roles) {
       permissions.add('shelfLabels.viewSection')
       permissions.add('shelfLabels.print')
     }
+    // Online Listings (new section): Inventory roles see it, managers change its rules, once.
+    if (!role._onlineListingsSeeded) {
+      if (permissions.has('inventory.view')) permissions.add('onlineListings.viewSection')
+      if (['admin_manager', 'store_manager'].includes(role.id)) permissions.add('onlineListings.manage')
+    }
     // Shelf label design/options/printer settings: managers only, once.
     if (!role._shelfLabelsCustomizeSeeded && ['admin_manager', 'store_manager'].includes(role.id)) {
       permissions.add('shelfLabels.customize')
@@ -754,7 +767,7 @@ function normalizeRolePermissions(roles) {
       if (['staff', 'cashier', 'department_lead'].includes(role.id)) permissions.add('jobs.floorWork')
       if (['admin_manager', 'store_manager'].includes(role.id)) ['jobs.floorSetup', 'jobs.seeTimes', 'jobs.timeReport'].forEach(p => permissions.add(p))
     }
-    return seedMeasurementPermissions({ ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _pettyCashSeeded: true, _pettyCashMovesSeeded: true, _resourcesSeeded: true, _posEntrySeeded: true, _tcTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true, _floorTimeSeeded: true })
+    return seedMeasurementPermissions({ ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _onlineListingsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _pettyCashSeeded: true, _pettyCashMovesSeeded: true, _resourcesSeeded: true, _posEntrySeeded: true, _tcTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true, _floorTimeSeeded: true })
   })
 }
 

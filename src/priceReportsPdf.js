@@ -47,6 +47,39 @@ const posDoneText = l => (!l.doneAt ? '' : l.doneHow === 'already' ? 'Already' :
 const posCheckedText = l => (!l.doneAt || !l.checkStatus ? '' : l.checkStatus === 'ok' ? 'OK' : l.acceptedAt ? 'Accepted' : l.checkStatus === 'error' ? '' : 'Fix')
 
 const SPECS = {
+  // Online Listings: the filtered product list with each check.
+  onlineListings(m, { rows, filters, size }) {
+    const { pdfText: text, pdfMoney: money, pdfFilenamePart: part } = m
+    const okText = value => (Number(value) ? 'OK' : 'Missing')
+    return {
+      title: 'Online Listings',
+      heading: text(filters.join('  ·  ')),
+      rightNote: `${rows.length.toLocaleString()} item${rows.length === 1 ? '' : 's'}`,
+      runningHead: 'Online Listings',
+      columns: [
+        { key: 'upc', label: 'BARCODE', w: 32, align: 'left', value: r => text(r.upc) },
+        { key: 'item', label: 'ITEM', align: 'left', wrap: true, value: r => text(String(r.description || '').trim()) },
+        { key: 'dept', label: 'DEPARTMENT', w: 34, align: 'left', wrap: true, value: r => text(r.department_name || '') },
+        { key: 'price', label: 'PRICE', w: 17, align: 'right', value: r => money(r.normal_price) },
+        { key: 'qoh', label: 'ON HAND', w: 18, align: 'right', value: r => (r.pos_qoh === null ? '' : formatQuantity(r.pos_qoh)) },
+        { key: 'count', label: 'COUNT', w: 17, align: 'left', value: r => okText(r.ok_count) },
+        { key: 'pics', label: 'PICTURES', w: 20, align: 'left', value: r => okText(r.ok_pictures) },
+        {
+          key: 'size',
+          label: 'MEASUREMENTS',
+          w: 44,
+          align: 'left',
+          wrap: true,
+          value: r => text(size(r).replace(/×/g, 'x') || (Number(r.ok_measure) ? 'Not needed' : 'Missing')),
+        },
+        { key: 'web', label: 'WEBSITE', w: 18, align: 'left', value: r => okText(r.ok_website) },
+      ],
+      rows,
+      emptyText: 'No items.',
+      docTitle: 'Online Listings',
+      filename: `Online-Listings_${part(filters.join(' ')).slice(0, 60)}_${today()}.pdf`,
+    }
+  },
   // POS Entry sheet for one invoice (PosEntrySheet.jsx): what to change in Markt POS.
   posEntrySheet(m, { invoice, lines }) {
     const { pdfText: text, pdfMoney: money, pdfDateUS: dateUS, pdfFilenamePart: part } = m

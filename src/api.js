@@ -2575,10 +2575,62 @@ export async function fetchExpirationRecords(token, { q = '', status = '', vendo
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
-// Expiration → Needs a date: received invoice lines whose units have no expiration date
-export async function fetchUndatedReceiving(token, { days = 60, skipped = false } = {}) {
+async function inventoryResult(url, options) {
   try {
-    const res = await fetch(`${API_BASE}/inventory/expiration/undated?days=${days}${skipped ? '&skipped=1' : ''}`, { headers: authHeaders(token) })
+    const res = await fetch(url, options)
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
+const jsonPost = (token, body) => ({ method: 'POST', headers: authHeaders(token), body: JSON.stringify(body) })
+
+// Online Listings: GET a view (progress, tasks, settings…).
+export const fetchOnlineListingView = (token, view) =>
+  inventoryResult(`${API_BASE}/inventory/online-listings/${view}`, { headers: authHeaders(token) })
+
+// Online Listings: list with params, or POST an action with a body.
+export const onlineListingsRequest = (token, params = {}, action = '', body = null) =>
+  inventoryResult(
+    `${API_BASE}/inventory/online-listings${action ? `/${action}` : `?${new URLSearchParams(params)}`}`,
+    action ? jsonPost(token, body) : { headers: authHeaders(token) }
+  )
+
+export function uploadOnlineTaskPhoto(token, taskId, file) {
+  const form = new FormData()
+  form.append('id', taskId)
+  form.append('file', file)
+  return inventoryResult(`${API_BASE}/inventory/online-listings/task-photo`, {
+    method: 'POST',
+    headers: { Authorization: authHeaders(token).Authorization },
+    body: form
+  })
+}
+
+export async function fetchOnlineTaskPhotoUrl(token, taskId) {
+  try {
+    const res = await fetch(`${API_BASE}/inventory/online-listings/task-photo?id=${taskId}`, { headers: authHeaders(token) })
+    return res.ok ? URL.createObjectURL(await res.blob()) : null
+  } catch { return null }
+}
+
+export const bigBuysRequest = (token, { min = 3, days = 60 } = {}, body = null) =>
+  inventoryResult(`${API_BASE}/inventory/big-buys?min=${min}&days=${days}`, body ? jsonPost(token, body) : { headers: authHeaders(token) })
+
+export const shelfTagsRequest = (token, confirmId = null) =>
+  inventoryResult(`${API_BASE}/inventory/shelf-tags`, confirmId ? jsonPost(token, { id: confirmId }) : { headers: authHeaders(token) })
+
+export const savePriceKeep = (token, body) => inventoryResult(`${API_BASE}/inventory/price-keep`, jsonPost(token, body))
+
+export const readWebsitePictures = (token, page, since = '') =>
+  inventoryResult(`${API_BASE}/inventory/pictures`, jsonPost(token, { page, since }))
+
+// Expiration → Needs a date: received invoice lines whose units have no expiration date
+export async function fetchUndatedReceiving(token, { days = 60, skipped = false, invoices = [] } = {}) {
+  try {
+    const invoiceFilter = invoices.length ? `&invoices=${invoices.join(',')}` : ''
+    const res = await fetch(`${API_BASE}/inventory/expiration/undated?days=${days}${skipped ? '&skipped=1' : ''}${invoiceFilter}`, { headers: authHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
     return data
