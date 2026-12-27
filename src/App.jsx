@@ -171,6 +171,7 @@ const DEFAULT_CONFIG = {
         { id: 'creditMemo.viewSection', label: 'Show Credit Memo in the menu' },
         { id: 'creditMemo.vendor', label: 'Create vendor credit memos' },
         { id: 'creditMemo.customer', label: 'Create customer credit memos' },
+        { id: 'creditMemo.amend', label: 'Amend or reopen vendor credit memos (with a reason; old versions are kept)' },
       ],
     },
     {
@@ -232,6 +233,10 @@ const DEFAULT_CONFIG = {
         { id: 'jobs.viewOwn', label: 'View and complete own assigned jobs' },
         { id: 'jobs.manageDept', label: 'Create and assign jobs for own department' },
         { id: 'jobs.manage', label: 'Create and assign jobs for all departments' },
+        { id: 'jobs.floorWork', label: 'Use the Start / Done work buttons (Tasks → Daily)' },
+        { id: 'jobs.floorSetup', label: 'Set up a department’s work and its steps' },
+        { id: 'jobs.seeTimes', label: 'See times of day and how long work took (tasks, daily lines, work buttons)' },
+        { id: 'jobs.timeReport', label: 'Open the Time report: clocked hours against time on work (other departments also need “Create and assign jobs for all departments”)' },
       ],
     },
     {
@@ -743,7 +748,13 @@ function normalizeRolePermissions(roles) {
         permissions.add('onlineOrders.viewSection')
       }
     }
-    return seedMeasurementPermissions({ ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _pettyCashSeeded: true, _pettyCashMovesSeeded: true, _resourcesSeeded: true, _posEntrySeeded: true, _tcTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true })
+    // Timed floor work + time report (2026-12-25): who gets which tick until the level is saved.
+    // Must match FLOOR_SEED in the API's floorWork.service.
+    if (!role._floorTimeSeeded) {
+      if (['staff', 'cashier', 'department_lead'].includes(role.id)) permissions.add('jobs.floorWork')
+      if (['admin_manager', 'store_manager'].includes(role.id)) ['jobs.floorSetup', 'jobs.seeTimes', 'jobs.timeReport'].forEach(p => permissions.add(p))
+    }
+    return seedMeasurementPermissions({ ...role, permissions: [...permissions], _sectionsSeeded: true, _dashboardAccessSeeded: true, _floorPermsSeeded: true, _onlineOrdersSectionSeeded: true, _signsSeeded: true, _shelfLabelsSeeded: true, _shelfLabelsCustomizeSeeded: true, _customerInboxSeeded: true, _financeSeeded: true, _financeTotalsSeeded: true, _pettyCashSeeded: true, _pettyCashMovesSeeded: true, _resourcesSeeded: true, _posEntrySeeded: true, _tcTotalsSeeded: true, _availabilitySeeded: true, _availability2Seeded: true, _availability3Seeded: true, _floorTimeSeeded: true })
   })
 }
 

@@ -1941,6 +1941,14 @@ export async function createJob(token, payload) {
   return data
 }
 
+// A task error that keeps the server's answer (status, needsSwitchReason, running).
+function jobError(r, data, fallback) {
+  const err = new Error(data.error || fallback)
+  err.status = r.status
+  err.data = data
+  return err
+}
+
 export async function selfStartJob(token, payload) {
   const r = await fetch(`${API_BASE}/jobs/self-start`, {
     method: 'POST',
@@ -1948,7 +1956,7 @@ export async function selfStartJob(token, payload) {
     body: JSON.stringify(payload)
   })
   const data = await safeJson(r)
-  if (!r.ok) throw new Error(data.error || 'Could not start task')
+  if (!r.ok) throw jobError(r, data, 'Could not start task')
   return data
 }
 
@@ -1959,7 +1967,7 @@ export async function updateJob(token, id, updates) {
     body: JSON.stringify(updates)
   })
   const data = await safeJson(r)
-  if (!r.ok) throw new Error(data.error || 'Could not update job')
+  if (!r.ok) throw jobError(r, data, 'Could not update job')
   return data
 }
 
