@@ -138,7 +138,7 @@ export function resolveMapObjects(map) {
   return out
 }
 
-const KIND_TYPE = { freezer: 'freezer', cooler: 'cooler', shelf: 'shelf', gondola: 'shelf', bunker: 'freezer', counter: 'equipment', walkin: 'freezer', box: 'equipment', placeholder: 'equipment', dining: 'table', openshelf: 'shelf', icecream: 'freezer', servicecase: 'equipment', register: 'register' }
+const KIND_TYPE = { freezer: 'freezer', cooler: 'cooler', shelf: 'shelf', gondola: 'shelf', doubleshelf: 'shelf', bunker: 'freezer', counter: 'equipment', walkin: 'freezer', box: 'equipment', placeholder: 'equipment', dining: 'table', openshelf: 'shelf', icecream: 'freezer', servicecase: 'equipment', register: 'register' }
 const SEGMENT_TYPE = { shelf: 'shelf', cooler: 'cooler', floor: 'equipment', rack: 'rack', door: 'door' }
 
 export function departmentHint(name) {

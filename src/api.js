@@ -2623,6 +2623,38 @@ export const shelfTagsRequest = (token, confirmId = null) =>
 
 export const savePriceKeep = (token, body) => inventoryResult(`${API_BASE}/inventory/price-keep`, jsonPost(token, body))
 
+// Product families and categories (Inventory → Families, Stock a shelf, map shelves).
+function familiesRequest(token, path, { method = 'GET', body } = {}) {
+  const suffix = path ? (path.startsWith('?') ? path : `/${path}`) : ''
+  return inventoryResult(`${API_BASE}/families${suffix}`, {
+    method,
+    headers: authHeaders(token),
+    body: body ? JSON.stringify(body) : undefined
+  })
+}
+
+export const fetchFamilies = token => familiesRequest(token, '')
+export const fetchFamilyMembers = (token, kind, id) => familiesRequest(token, `members?kind=${kind}&id=${id}`)
+export const matchFamilyProducts = (token, query) => familiesRequest(token, `match?q=${encodeURIComponent(query)}`)
+export const fetchFamilyOf = (token, upc) => familiesRequest(token, `of?upc=${encodeURIComponent(upc)}`)
+export const suggestFamilies = (token, search = '', offset = 0) =>
+  familiesRequest(token, `suggest?search=${encodeURIComponent(search)}&offset=${offset}`)
+export const createFamilyGroup = (token, body) => familiesRequest(token, 'group', { method: 'POST', body })
+export const updateFamilyGroup = (token, kind, id, body) => familiesRequest(token, `group/${kind}/${id}`, { method: 'PATCH', body })
+export const deleteFamilyGroup = (token, kind, id) => familiesRequest(token, `group/${kind}/${id}`, { method: 'DELETE' })
+export const addFamilyMembers = (token, kind, id, upcs) =>
+  familiesRequest(token, 'members', { method: 'POST', body: { kind, id, upcs } })
+export const removeFamilyMember = (token, kind, upc) =>
+  familiesRequest(token, 'members/remove', { method: 'POST', body: { kind, upc } })
+export const saveFamilySpot = (token, body) => familiesRequest(token, 'spots', { method: 'POST', body })
+export const deleteFamilySpot = (token, spotId) => familiesRequest(token, `spots/${spotId}`, { method: 'DELETE' })
+export const fetchShelfFamilies = (token, aisleId) => familiesRequest(token, `shelf?aisle_id=${aisleId}`)
+export const saveShelfLayout = (token, aisleId, sections) =>
+  familiesRequest(token, 'shelf-layout', { method: 'POST', body: { aisle_id: aisleId, sections } })
+export const fetchShelfStock = (token, aisleId, section, shelf) =>
+  familiesRequest(token, `shelf-stock?aisle_id=${aisleId}&section=${encodeURIComponent(section)}&shelf=${shelf}`)
+export const saveShelfStock = (token, body) => familiesRequest(token, 'shelf-stock', { method: 'POST', body })
+
 export const readWebsitePictures = (token, page, since = '') =>
   inventoryResult(`${API_BASE}/inventory/pictures`, jsonPost(token, { page, since }))
 

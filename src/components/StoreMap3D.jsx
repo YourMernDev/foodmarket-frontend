@@ -145,8 +145,9 @@ function buildFixture(item) {
   const d = item.depth ?? kind.depth, h = item.height ?? kind.height // floor fixtures carry their own size
   grp.userData.bounds = { x0: item.x0, x1: item.x1, depth: d, height: h }
 
-  if (item.kind === 'shelf') {
-    grp.add(solid(len, h, 0.12, cx, h / 2, -0.06, '#8b5e34')) // back panel
+  if (item.kind === 'shelf' || item.kind === 'doubleshelf') {
+    const backToBack = item.kind === 'doubleshelf'
+    grp.add(solid(len, h, 0.12, cx, h / 2, backToBack ? -d / 2 : -0.06, '#8b5e34')) // back panel (the middle, for back to back)
     const levels = 5
     const products = []
     for (let l = 0; l < levels; l++) {
@@ -156,7 +157,8 @@ function buildFixture(item) {
       while (x < item.x1 - 1) {
         const w = 0.6 + rand() * 0.9, ph = 0.55 + rand() * 0.6
         if (x + w > item.x1 - 0.2) break
-        products.push({ x: x + w / 2, y: y + 0.07 + ph / 2, z: -d / 2 - 0.05, w, h: ph, d: d * 0.72, color: PRODUCT_COLORS[Math.floor(rand() * PRODUCT_COLORS.length)] })
+        const color = PRODUCT_COLORS[Math.floor(rand() * PRODUCT_COLORS.length)]
+        for (const z of backToBack ? [-d * 0.25, -d * 0.75] : [-d / 2 - 0.05]) products.push({ x: x + w / 2, y: y + 0.07 + ph / 2, z, w, h: ph, d: d * (backToBack ? 0.36 : 0.72), color })
         x += w + 0.08 + rand() * 0.15
       }
     }

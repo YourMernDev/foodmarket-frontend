@@ -16,7 +16,7 @@
 import { layoutWall, FIXTURE_KINDS } from './storeMap.js'
 
 const WALL_SHELF_KINDS = new Set(['shelf', 'cooler', 'rack', 'scoopbin', 'floor'])
-const SHELF_KINDS = new Set(['gondola', 'shelf', 'openshelf', 'cooler', 'freezer', 'bunker', 'icecream', 'counter', 'servicecase', 'walkin'])
+const SHELF_KINDS = new Set(['gondola', 'doubleshelf', 'shelf', 'openshelf', 'cooler', 'freezer', 'bunker', 'icecream', 'counter', 'servicecase', 'walkin'])
 export const SECTION_FT = 4
 
 // A floor fixture's footprint on the floor plan, in feet.
@@ -238,15 +238,86 @@ export function suggestWalkways(map) {
 // 1…n (lettered areas).
 export const numberSections = n => Array.from({ length: n }, (_, i) => String(i + 1))
 
-// L1…Ln then R1…Rn.
-export const sideSections = n => [...Array.from({ length: n }, (_, i) => `L${i + 1}`), ...Array.from({ length: n }, (_, i) => `R${i + 1}`)]
+// Side letters for new aisles, two per aisle (left, right). L and R are left out: older aisles use them.
+const SIDE_LETTERS = 'ABCDEFGHIJKMNOPQSTUVWXYZ'
+const isLeftLetter = letter => letter === 'L' || (letter !== 'R' && (letter.charCodeAt(0) - 65) % 2 === 0)
 
-// "R4" → { side: 'R', n: 4, text: 'Right · Section 4' }; anything else → null.
+// A1…An then B1…Bn, using the first pair of letters no other section starts with.
+export function sideSections(n, usedSections = []) {
+  const used = new Set(usedSections.map(sec => String(sec).charAt(0).toUpperCase()))
+  let index = 0
+  while (index < SIDE_LETTERS.length - 2 && (used.has(SIDE_LETTERS[index]) || used.has(SIDE_LETTERS[index + 1]))) index += 2
+  return [SIDE_LETTERS[index], SIDE_LETTERS[index + 1]].flatMap(letter => Array.from({ length: n }, (_, i) => `${letter}${i + 1}`))
+}
+
+// "R4" → { side: 'R', letter: 'R', label: 'Right', n: 4, text: 'Right · Section 4' }; "C2" → side L, label 'Side C'.
 export function parseSideSection(sec) {
-  const m = /^([LR])(\d{1,2})$/i.exec(String(sec || '').trim())
+  const m = /^([A-Z])(\d{1,2})$/i.exec(String(sec || '').trim())
   if (!m) return null
-  const side = m[1].toUpperCase(), n = Number(m[2])
-  return { side, n, text: `${side === 'L' ? 'Left' : 'Right'} · Section ${n}` }
+  const letter = m[1].toUpperCase(), n = Number(m[2])
+  const label = letter === 'L' ? 'Left' : letter === 'R' ? 'Right' : `Side ${letter}`
+  return { side: isLeftLetter(letter) ? 'L' : 'R', letter, label, n, text: `${label} · Section ${n}` }
+}
+
+const isWarehouse = aisle => aisle?.location_type === 'WAREHOUSE'
+
+// { section: [shelf heights in %] } — a section can have its own shelves.
+function sectionShelves(aisle) {
+  const value = aisle?.section_shelves
+  if (typeof value !== 'string') return value || null
+  try { return JSON.parse(value) } catch { return null }
+}
+
+export function shelfCountFor(aisle, section) {
+  const shelves = section ? sectionShelves(aisle)?.[section] : null
+  return Array.isArray(shelves) ? shelves.length : Number(aisle?.shelf_count) || 0
+}
+
+// Where each shelf starts, in % of the fixture height (bottom first).
+export function shelfHeights(aisle, section) {
+  const shelves = sectionShelves(aisle)?.[section]
+  if (Array.isArray(shelves)) return shelves.map(Number)
+  const count = Number(aisle?.shelf_count) || 0
+  return Array.from({ length: count }, (_, i) => Math.round((i * 1000) / count) / 10 + 4)
+}
+
+// Shelves are lettered from the top: with 5 shelves, shelf 5 is A and shelf 1 is E.
+function shelfLetter(shelf, count) {
+  const fromTop = count - Number(shelf)
+  return fromTop >= 0 && fromTop < 26 ? String.fromCharCode(65 + fromTop) : ''
+}
+
+// "Shelf A", "3B" (aisle 3 section… as printed on the label) or "Level 2" in the warehouse.
+export function shelfLabel(aisle, section, shelf) {
+  if (!shelf) return ''
+  if (isWarehouse(aisle)) return `Level ${shelf}`
+  const letter = shelfLetter(shelf, shelfCountFor(aisle, section))
+  if (!letter) return `Shelf ${shelf}`
+  if (!section) return `Shelf ${letter}`
+  const code = String(aisle?.code ?? aisle?.aisle ?? '')
+  return isAreaCode(code) ? `${code}-${section}${letter}` : `${section}${letter}`
+}
+
+// Shelf picker options for one section, top shelf first.
+export function shelfOptions(aisle, section) {
+  const count = shelfCountFor(aisle, section)
+  return Array.from({ length: count }, (_, i) => String(count - i)).map(value => ({ value, label: shelfLabel(aisle, section, value) }))
+}
+
+// A scanned shelf label ("3B") → the aisle, section and shelf it names, or null.
+export function findShelfLabel(aisles, code) {
+  const wanted = String(code || '').toUpperCase().replace(/\s+/g, '')
+  if (!/[A-Z]$/.test(wanted)) return null
+  for (const aisle of aisles || []) {
+    if (isWarehouse(aisle) || !Number(aisle.active)) continue
+    for (const section of aisle.sections || []) {
+      const count = shelfCountFor(aisle, section)
+      for (let shelf = 1; shelf <= count; shelf++) {
+        if (shelfLabel(aisle, section, String(shelf)).toUpperCase() === wanted) return { aisle, section, shelf: String(shelf) }
+      }
+    }
+  }
+  return null
 }
 
 // Where a saved product location sits on the map, as a box to highlight (feet; z = height off the floor).
@@ -258,8 +329,9 @@ export function locationSpot(map, aisle, section, shelf) {
   const side = parseSideSection(section)
   const num = /^\d{1,2}$/.test(String(section || '').trim()) ? Number(section) : null
   const shelfN = /^\d{1,2}$/.test(String(shelf || '').trim()) ? Number(shelf) : null
-  const count = Number(aisle.shelf_count) || 0
-  const band = h => (shelfN && count ? { z0: ((shelfN - 1) / count) * h, z1: (shelfN / count) * h } : null)
+  const count = shelfCountFor(aisle, section)
+  const heights = shelfHeights(aisle, section)
+  const band = h => (shelfN && shelfN <= count ? { z0: (heights[shelfN - 1] / 100) * h, z1: ((heights[shelfN] ?? 100) / 100) * h } : null)
   const along = (start, dir, from, to, n) => {
     const a = start + dir * (n - 1) * SECTION_FT, b = start + dir * n * SECTION_FT
     return [Math.max(from, Math.min(a, b)), Math.min(to, Math.max(a, b))]
@@ -267,7 +339,7 @@ export function locationSpot(map, aisle, section, shelf) {
   const parts = [
     isAreaCode(aisle.code) ? `${aisle.name || 'Area'} (${aisle.code})` : `Aisle ${aisle.code}`,
     side ? side.text : num ? `Section ${num}` : section || '',
-    shelfN ? `Shelf ${shelfN}` : '',
+    shelfN ? shelfLabel(aisle, section, shelfN) : '',
   ].filter(Boolean)
   const text = parts.join(' · ')
 
@@ -296,7 +368,9 @@ export function locationSpot(map, aisle, section, shelf) {
   const [a, b] = along(w.start, w.dir, w.from, w.to, side.n)
   const plo = w.axis === 'x' ? r.y0 : r.x0, phi = w.axis === 'x' ? r.y1 : r.x1
   const fc = (plo + phi) / 2, wc = w.axis === 'x' ? w.cy : w.cx
-  const [p0, p1] = fc < wc ? [phi - 1.2, phi] : [plo, plo + 1.2] // the face that looks onto the walkway
+  // A double shelf is both sides of one fixture: the side letter says which face.
+  const farFace = w.leftId === w.rightId ? (side.side === 'L') === ((w.axis === 'x' ? w.dir : -w.dir) > 0) : fc < wc
+  const [p0, p1] = farFace ? [phi - 1.2, phi] : [plo, plo + 1.2] // the face that looks onto the walkway
   const box = w.axis === 'x' ? { x0: a, x1: b, y0: p0, y1: p1, z0: 0, z1: h } : { x0: p0, x1: p1, y0: a, y1: b, z0: 0, z1: h }
   return { box, band: band(h), text, focus: { x: (box.x0 + box.x1) / 2, y: (box.y0 + box.y1) / 2, z: h } }
 }
