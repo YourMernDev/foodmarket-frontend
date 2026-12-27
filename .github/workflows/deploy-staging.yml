@@ -1,0 +1,29 @@
+name: Deploy staging
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # The -live copy of this repo must never deploy to staging.
+    if: github.repository == 'YourMernDev/foodmarket-frontend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Run the deploy script on the server
+        env:
+          KEY: ${{ secrets.STAGING_DEPLOY_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" | tr -d '\r' > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          echo '3.132.221.91 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFNBuT8JdWziTHKhjROg69BPjRvPbPzxTcoQpCdAXIBG' > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 ubuntu@3.132.221.91 frontend
