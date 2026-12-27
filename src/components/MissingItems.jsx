@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchMissingItems, linkMissingItem, previewMissingLink, undoMissingLink, markMissingNotProduct, reopenMissingItem, uploadMissingItemPhoto, fetchMissingItemPhoto, fetchInventoryProducts } from '../api.js'
+import { fetchMissingItems, linkMissingItem, previewMissingLink, undoMissingLink, markMissingNotProduct, markMissingBulk, reopenMissingItem, uploadMissingItemPhoto, fetchMissingItemPhoto, fetchInventoryProducts } from '../api.js'
 import { prepareDocumentFile } from '../documentUpload.js'
 import { downloadMissingItemsPdf } from '../missingItemsPdf.js'
 
@@ -15,6 +15,7 @@ const STATE = {
   needs_picture: ['Needs picture', 'mi-pill-amber'],
   ready: ['Ready for POS', 'mi-pill-blue'],
   linked: ['Linked', 'mi-pill-green'],
+  bulk: ['Bulk product', 'mi-pill-green'],
   not_product: ['Not a product', 'mi-pill-grey'],
 }
 const HOW = { pick: 'picked', pos: 'added in Markt POS', auto: 'matched by itself' }
@@ -31,7 +32,8 @@ function Photo({ token, lineId, version, onOpen }) {
 }
 
 function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, onDismiss }) {
-  const [mode, setMode] = useState(null) // 'pos' | 'pick' | 'skip' | 'confirm'
+  const [mode, setMode] = useState(null) // 'pos' | 'pick' | 'bulk' | 'skip' | 'confirm'
+  const [kitchen, setKitchen] = useState(false)
   const [rev, setRev] = useState(null) // what linking would do (preview from the server)
   const [f, setF] = useState({ cases: '', count: '', cost: '' })
   const [ack, setAck] = useState(false)
@@ -121,6 +123,13 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
     if (!r.ok) { setErr(r.error); return }
     onChanged('Marked as not a product')
   }
+  async function saveBulk() {
+    setBusy('bulk')
+    const r = await markMissingBulk(token, it.id, note, kitchen)
+    setBusy('')
+    if (!r.ok) { setErr(r.error); return }
+    onChanged('Saved as a bulk product')
+  }
   async function reopen() {
     const r = await reopenMissingItem(token, it.id)
     if (!r.ok) { setErr(r.error); return }
@@ -156,6 +165,7 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
               {it.finance_note ? ` ${it.finance_note}` : ''}
             </div>
           )}
+          {it.state === 'bulk' && <div className="mi-linked">{[it.linked_how === 'kitchen' ? 'Used in the kitchen' : '', it.note || 'No note', it.linked_by, dateUS(it.linked_at)].filter(Boolean).join(' · ')}</div>}
           {it.state === 'not_product' && <div className="mi-linked">{it.note || 'No note'}{it.linked_by ? ` · ${it.linked_by}` : ''}</div>}
           {it.state === 'ready' && it.photo_by && <div className="mi-sub">Picture by {it.photo_by}{it.photo_at ? ` · ${dateUS(it.photo_at)}` : ''}</div>}
           {open && it.check_msg && <div className="mi-warn">Last check: {it.check_msg}</div>}
@@ -171,11 +181,12 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
           {canLink && <>
             <button type="button" className={`inv-btn ${it.state === 'ready' ? 'primary' : ''}`} disabled={!!busy} onClick={() => { setMode(mode === 'pos' ? null : 'pos'); setUpc(it.product_upc || it.pos_upc || ''); setErr('') }}>✓ Added in POS</button>
             <button type="button" className="inv-btn" disabled={!!busy} onClick={() => { setMode(mode === 'pick' ? null : 'pick'); setQ(''); setErr('') }}>🔗 Pick product</button>
+            <button type="button" className="inv-btn" disabled={!!busy} onClick={() => { setMode(mode === 'bulk' ? null : 'bulk'); setErr('') }}>📦 Bulk product</button>
             <button type="button" className="inv-btn" disabled={!!busy} onClick={() => { setMode(mode === 'skip' ? null : 'skip'); setErr('') }}>Not a product</button>
           </>}
         </div>
       )}
-      {it.state === 'not_product' && canLink && <div className="mi-actions"><button type="button" className="inv-btn" onClick={reopen}>Reopen</button></div>}
+      {(it.state === 'not_product' || it.state === 'bulk') && canLink && <div className="mi-actions"><button type="button" className="inv-btn" onClick={reopen}>Reopen</button></div>}
       {it.state === 'linked' && canLink && it.can_undo && (
         <div className="mi-actions">
           <button type="button" className="inv-btn" disabled={!!busy} onClick={undo} title="Put the line back in the list: cost history, POS Entry and remembered links go back too">{busy === 'undo' ? 'Undoing…' : '↩ Undo link'}</button>
@@ -241,6 +252,19 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
           )}
           {q.trim() && !results.length && <div className="mi-sub">No product found. If it isn't in Markt POS yet, use "Added in POS" once data entry has added it.</div>}
         </div>
+      )}
+      {mode === 'bulk' && (
+        <form className="mi-form" onSubmit={e => { e.preventDefault(); saveBulk() }}>
+          <label>Note (optional)
+            <input autoFocus value={note} maxLength={300} onChange={e => setNote(e.target.value)} placeholder="e.g. sold loose, part goes to the kitchen" />
+          </label>
+          <label className="mi-kitchen">
+            <input type="checkbox" checked={kitchen} onChange={e => setKitchen(e.target.checked)} />
+            <span>Used in the kitchen</span>
+          </label>
+          <button className="inv-btn primary" disabled={busy === 'bulk'}>Save as bulk product</button>
+          <div className="mi-sub">No barcode is added. This vendor item is remembered for the next invoices.</div>
+        </form>
       )}
       {mode === 'skip' && (
         <form className="mi-form" onSubmit={e => { e.preventDefault(); skip() }}>
@@ -314,6 +338,7 @@ export default function MissingItems({ session }) {
     ['needs_picture', 'Needs picture', c.needs_picture || 0],
     ['ready', 'Ready for POS', c.ready || 0],
     ['linked', 'Linked', c.linked || 0],
+    ['bulk', 'Bulk products', c.bulk || 0],
     ['not_product', 'Not a product', c.not_product || 0],
   ]
   return (

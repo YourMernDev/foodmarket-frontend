@@ -6,7 +6,7 @@ const dateUS = d => { const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/
 const safe = s => String(s || '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 
 // The "issue" column: what is still wrong with the item.
-const ISSUE = { needs_picture: 'Needs picture', ready: 'Waiting to be added in POS', linked: 'Linked', not_product: 'Not a product' }
+const ISSUE = { needs_picture: 'Needs picture', ready: 'Waiting to be added in POS', linked: 'Linked', bulk: 'Bulk product', not_product: 'Not a product' }
 
 // groups: [{ vendor, number, date, items: [...] }] as built on the Missing Items screen.
 export async function downloadMissingItemsPdf(token, groups, title = 'Missing Items') {

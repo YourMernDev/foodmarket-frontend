@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchInventoryProducts, fetchInventoryDepartments, fetchInventoryStatus, runInventorySync, fetchInventoryVendors, updateInventoryProductPricingMode, fetchProductVendors, runMappedUpcSync, fetchMappedUpcStatus, fetchProductPosDetail, fetchPricingReview } from '../api.js'
+import { fetchInventoryProducts, fetchInventoryDepartments, fetchInventoryStatus, runInventorySync, fetchInventoryVendors, updateInventoryProductPricingMode, fetchProductVendors, runMappedUpcSync, fetchMappedUpcStatus, fetchProductPosDetail, fetchPricingReview, readWebsitePictures } from '../api.js'
 import PricingReview from './PricingReview.jsx'
 import BarcodeScanner from './BarcodeScanner.jsx'
 import ScanLocate from './ScanLocate.jsx'
+import StockShelf from './StockShelf.jsx'
 import ProductLocations from './ProductLocations.jsx'
 import ProductExpiration from './ProductExpiration.jsx'
 import ProductReceiving from './ProductReceiving.jsx'
@@ -47,6 +48,11 @@ export default function InventoryProducts({ session, access, adminOverride = fal
   const canEnterDetails = canManage || access.has('inventory.productDetails.enter')
   const canEditLocations = canManage || access.has('inventory.locations.manage')
   const [scanLocateOpen, setScanLocateOpen] = useState(false)
+  const [stockShelfOpen, setStockShelfOpen] = useState(false)
+  const [invoiceInput, setInvoiceInput] = useState('')
+  const [invoice, setInvoice] = useState('')
+  const [noPicture, setNoPicture] = useState(false)
+  const [readingPictures, setReadingPictures] = useState(false)
   const [pricingSaving, setPricingSaving] = useState(false)
   const [pricingError, setPricingError] = useState('')
 
@@ -231,7 +237,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
 
   const load = useCallback(async () => {
     setLoading(true)
-    const res = await fetchInventoryProducts(token, { search: query, page, limit: PAGE_SIZE, department, vendor, portalOnly, multiVendor })
+    const res = await fetchInventoryProducts(token, { search: query, page, limit: PAGE_SIZE, department, vendor, portalOnly, multiVendor, invoice, noPicture })
     if (res.ok) {
       setRows(res.products || [])
       setTotal(res.total || 0)
@@ -241,7 +247,28 @@ export default function InventoryProducts({ session, access, adminOverride = fal
       setError(res.error || 'Could not load products')
     }
     setLoading(false)
-  }, [token, query, page, department, vendor, portalOnly, multiVendor])
+  }, [token, query, page, department, vendor, portalOnly, multiVendor, invoice, noPicture])
+
+  useEffect(() => {
+    const timer = setTimeout(() => { setInvoice(invoiceInput.trim()); setPage(1) }, 300)
+    return () => clearTimeout(timer)
+  }, [invoiceInput])
+
+  // Copies product picture links from the online shop, 100 shop products a page.
+  async function refreshPictures() {
+    if (readingPictures) return
+    setReadingPictures(true)
+    let since = ''
+    for (let readPage = 1; readPage <= 2000; readPage++) {
+      setSyncMsg(`Getting pictures from the online shop… ${((readPage - 1) * 100).toLocaleString()} shop products checked`)
+      const res = await readWebsitePictures(token, readPage, since)
+      if (!res.ok) { setSyncMsg(`Pictures stopped: ${res.error}`); break }
+      since = res.since
+      if (res.done) { setSyncMsg(`Pictures updated — ${res.withPicture.toLocaleString()} products have a picture.`); break }
+    }
+    setReadingPictures(false)
+    load()
+  }
 
   const loadMeta = useCallback(async () => {
     const [deps, st, vens] = await Promise.all([
@@ -339,7 +366,11 @@ export default function InventoryProducts({ session, access, adminOverride = fal
     {
       id: 'description', label: 'Description', locked: true,
       render: p => (
-        <>
+        <div className="inv-prod-cell">
+          {p.thumb_url
+            ? <img className="inv-prod-thumb" src={p.thumb_url} alt="" loading="lazy" />
+            : <span className="inv-prod-thumb is-empty" aria-hidden="true">🖼</span>}
+          <div>
           <strong>{p.description || '—'}</strong>
           <small>
             {[
@@ -349,7 +380,8 @@ export default function InventoryProducts({ session, access, adminOverride = fal
               p.matched_alias_upc ? `↪ mapped UPC ${p.matched_alias_upc}` : '',
             ].filter(Boolean).join(' · ')}
           </small>
-        </>
+          </div>
+        </div>
       ),
     },
     { id: 'department', label: 'Department', render: p => p.department_name || '—' },
@@ -501,6 +533,22 @@ export default function InventoryProducts({ session, access, adminOverride = fal
               📍 Scan to locate
             </button>
           )}
+          {canEditLocations && (
+            <button type="button" className="inv-btn" onClick={() => setStockShelfOpen(true)} title="Scan a shelf label, then the products on it, and how many there are">
+              🧺 Stock a shelf
+            </button>
+          )}
+          {!limited && (
+            <input className="inv-input" type="search" style={{ maxWidth: 170 }} value={invoiceInput} onChange={e => setInvoiceInput(e.target.value)} placeholder="Invoice #" aria-label="Find products by invoice number" />
+          )}
+          <button type="button" className={`inv-btn ${noPicture ? 'primary' : ''}`} title="Products with no picture in the online shop" onClick={() => { setNoPicture(value => !value); setPage(1) }}>
+            🖼 No picture
+          </button>
+          {canSync && (
+            <button type="button" className="inv-btn" disabled={readingPictures} title="Copy product picture links from the online shop" onClick={refreshPictures}>
+              {readingPictures ? 'Getting pictures…' : '↻ Refresh pictures'}
+            </button>
+          )}
           <select
             className="inv-input"
             style={{ maxWidth: 260 }}
@@ -590,6 +638,11 @@ export default function InventoryProducts({ session, access, adminOverride = fal
               </div>
             </div>
             <div className="inv-drawer-body">
+            {selected.image_url && (
+              <a href={selected.image_url} target="_blank" rel="noreferrer" title="Open the full picture">
+                <img className="inv-prod-photo" src={selected.image_url} alt={selected.description} />
+              </a>
+            )}
             {/* Details in groups; a field with no value is left out instead of showing "—". */}
             {(() => {
               const has = v => v !== null && v !== undefined && String(v).trim() !== ''
@@ -731,6 +784,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
       {scanLocateOpen && (
         <ScanLocate token={token} onClose={() => { setScanLocateOpen(false); load() }} />
       )}
+      {stockShelfOpen && <StockShelf token={token} onClose={() => { setStockShelfOpen(false); load() }} />}
     </div>
   )
 }

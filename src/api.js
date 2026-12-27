@@ -2105,7 +2105,7 @@ export async function clearHelpChat(token) {
 }
 
 // ─── Inventory (Markt POS catalog) ────────────────────────────────────────────
-export async function fetchInventoryProducts(token, { search = '', page = 1, limit = 50, department = '', vendor = '', portalOnly = false, multiVendor = false, posLookup = false } = {}) {
+export async function fetchInventoryProducts(token, { search = '', page = 1, limit = 50, department = '', vendor = '', portalOnly = false, multiVendor = false, posLookup = false, invoice = '', noPicture = false } = {}) {
   try {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) })
     if (search) params.set('search', search)
@@ -2114,6 +2114,8 @@ export async function fetchInventoryProducts(token, { search = '', page = 1, lim
     if (portalOnly) params.set('portal', '1')
     if (multiVendor) params.set('multi_vendor', '1')
     if (posLookup) params.set('pos_lookup', '1')
+    if (invoice) params.set('invoice', invoice)
+    if (noPicture) params.set('no_picture', '1')
     const res = await fetch(`${API_BASE}/inventory/products?${params}`, { headers: authHeaders(token) })
     const data = await safeJson(res)
     if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
@@ -3785,6 +3787,7 @@ export const linkMissingItem = (token, lineId, upc, how = 'pick', edits) => miss
 export const previewMissingLink = (token, lineId, upc) => missingItemsCall(token, `${lineId}/preview`, { method: 'POST', body: { upc } })
 export const undoMissingLink = (token, lineId) => missingItemsCall(token, `${lineId}/undo`, { method: 'POST' })
 export const markMissingNotProduct = (token, lineId, note) => missingItemsCall(token, `${lineId}/not-product`, { method: 'POST', body: { note } })
+export const markMissingBulk = (token, lineId, note, kitchen) => missingItemsCall(token, `${lineId}/bulk`, { method: 'POST', body: { note, kitchen } })
 export const reopenMissingItem = (token, lineId) => missingItemsCall(token, `${lineId}/reopen`, { method: 'POST' })
 
 // ── Inventory → Case Links: case / box ↔ single, entered in Markt POS by hand (case-links.php) ──
