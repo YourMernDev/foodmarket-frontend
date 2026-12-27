@@ -1,4 +1,4 @@
-import { isWeightLine } from '../packedPrices.js'
+import { cutInstructions, isWeightLine, packedLine, trayRange as parseTrayLimits, weightPlan } from '../packedPrices.js'
 import { appPath } from '../frontEnd.js'
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useCallback, useRef, useEffect } from 'react'
@@ -1637,7 +1637,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
       const weightBased = isWeightBasedOrderItem(order, match.item)
 
       if (weightBased && parsed.type === 'meat' && parsed.price) {
-        const pricePerLb = parseFloat(match.item.price) || 0
+        const pricePerLb = weightPlan(match.item).perLb
         const weight = pricePerLb > 0 ? parsed.price / pricePerLb : null
         setPackages(prev => ({
           ...prev,
@@ -1736,9 +1736,13 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
     const key = itemKey(item, index)
     if (!isWeightBasedOrderItem(order, item)) return checkedItems.has(key)
     const requested = parseFloat(item.quantity) || 0
-    return getPkgs(key).length > 0 && (!requested || getTotal(key) >= requested * 0.95)
+    return getPkgs(key).length > 0 && (!requested || getTotal(key) >= weightPlan(item).minLbs)
   }
   const doneCount = lineItems.filter(isLineDone).length
+  // The first tray line still being packed opens by itself.
+  const firstOpenWeightIndex = lineItems.findIndex((item, index) => isWeightBasedOrderItem(order, item) && !isLineDone(item, index))
+  const firstOpenWeightKey = firstOpenWeightIndex >= 0 ? itemKey(lineItems[firstOpenWeightIndex], firstOpenWeightIndex) : null
+  const packedFor = (item, index) => packedLine(item, index, { subStatus: subRecordForKey(itemKey(item, index))?.status, checkedItems, packages, manualPrices })
 
   // Packed prices that differ from what the online order says now. A weighed
   // line counts once it's full, or once the order is marked ready short.
@@ -1804,7 +1808,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
       const key = itemKey(item, index)
       const requested = parseFloat(item.quantity) || 0
       const total = getTotal(key)
-      if (requested > 0 && total < requested * 0.95) underFilled.push({ item, key, total, requested })
+      if (requested > 0 && total < weightPlan(item).minLbs) underFilled.push({ item, key, total, requested: weightPlan(item).lbs })
     })
 
     if (underFilled.length > 0) {
@@ -1855,7 +1859,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
         onConfirm={(finalPrice) => {
           const { key, item, weightBased, mode } = pricePopup
           const p = finalPrice
-          const w = parseFloat(item.price) > 0 ? +(p / parseFloat(item.price)).toFixed(3) : null
+          const w = weightPlan(item).perLb > 0 ? +(p / weightPlan(item).perLb).toFixed(3) : null
           if (mode === 'manual') {
             setScanResults(prev => ({ ...prev, [key]: { verified: true, barcode: 'manual', parsed: { type: weightBased ? 'meat' : 'grocery', price: p } } }))
           } else if (mode === 'edit') {
@@ -1964,16 +1968,20 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
               const manualLineTotal = !weightBased
                 ? (manualPrices[key] != null ? manualPrices[key] * Math.max(1, Math.round(requested || 1)) : null)
                 : (pkgs.some(pk => pk.notes === 'Manual entry') ? pkgs.reduce((s, pk) => s + (Number(pk.price) || 0), 0) : null)
-              const scannedWeight = scan?.parsed?.type === 'meat' && scannedPrice && parseFloat(item.price) > 0
-                ? +(scannedPrice / parseFloat(item.price)).toFixed(3) : null
-              const trayRange = parseTrayRange(item.selections)
-              const expectedMin = trayRange ? trayRange.min * requested : null
-              const expectedMax = trayRange ? trayRange.max * requested * 1.15 : null
+              const plan = weightPlan(item)
+              const scannedWeight = scan?.parsed?.type === 'meat' && scannedPrice && plan.perLb > 0
+                ? +(scannedPrice / plan.perLb).toFixed(3) : null
+              const trayLimits = parseTrayLimits(item.selections)
+              const expectedMin = trayLimits && requested ? plan.minLbs : null
+              const expectedMax = trayLimits && requested ? plan.maxLbs : null
+              const trayText = trayLimits ? (trayLimits.min === trayLimits.max ? `${trayLimits.max} lb` : `${trayLimits.min}–${trayLimits.max} lb`) : null
+              const unitWord = plan.trays ? 'tray' : 'lb'
+              const cuts = weightBased ? cutInstructions(item.selections) : []
               const totalPrice = pkgs.reduce((s, p) => s + (Number(p.price) || 0), 0)
               const subRecord = subRecordForKey(key)
               const isSubstituted = subRecord?.status === 'selected'
-              const isOpen = openKey === key
-              const toggleOpen = () => setOpenKey(k => k === key ? null : key)
+              const isOpen = openKey === key || (openKey === null && key === firstOpenWeightKey)
+              const toggleOpen = () => setOpenKey(isOpen ? '' : key)
               // Tick box: a counted item goes through the same price check as
               // "Enter manually"; a ticked one can be unticked; weighed items open.
               const tick = () => {
@@ -1984,7 +1992,28 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
               }
 
               return (
-                <div key={key} id={`order-line-${order.id}-${key}`} className={`req-line${isOpen ? ' open' : ''}${subRecord?.status === 'pending' ? ' oos' : fulfilled ? ' done' : partial ? ' partial' : isSubstituted ? ' substituted' : ''}`}>
+                <div key={key} id={`order-line-${order.id}-${key}`} className={`req-line${weightBased ? ' meat' : ''}${isOpen ? ' open' : ''}${subRecord?.status === 'pending' ? ' oos' : fulfilled ? ' done' : partial ? ' partial' : isSubstituted ? ' substituted' : ''}`}>
+                  {weightBased ? (
+                  <div className="meat-head" onClick={toggleOpen} role="button" tabIndex={0} aria-expanded={isOpen} onKeyDown={e => { if (e.key === 'Enter') toggleOpen() }}>
+                    {item.image?.src && <img src={item.image.src} alt="" className="meat-img" loading="lazy" />}
+                    <div className="meat-title">
+                      <span className="meat-name">{fulfilled && <span className="meat-done-mark">✓ </span>}{index + 1}. {item.name}</span>
+                      {item.substitution && <span className="fulfill-sub-inline-tag">→ {(item.substitution.substitute_product_name || '').trim()}</span>}
+                      {!isOpen && <span className="meat-amount">Give {plan.lbs} lb{partial ? <small> · {total.toFixed(2)} lb packed</small> : null}</span>}
+                      {!isOpen && trayText && (
+                        <span className="meat-each">{plan.trays ? `${plan.trays} ${plan.trays === 1 ? 'tray' : 'trays'} · ${trayText}${plan.trays > 1 ? ' each' : ''}` : `Each tray ${trayText}`}</span>
+                      )}
+                      {canViewItemPrice && (sentPrices[item.id] ?? item.weighed_total) != null && <span className="meat-sub">Price in store: {money(sentPrices[item.id] ?? item.weighed_total)}</span>}
+                    </div>
+                    {!isOpen && cuts.length > 0 && <span className="meat-pill">{cuts.join(' · ')}</span>}
+                    {canViewItemPrice && (() => {
+                      const packed = packedFor(item, index)
+                      return packed.amount == null
+                        ? <div className="meat-packed waiting"><span>{packed.note}</span><small>ordered {money(packed.ordered)}</small></div>
+                        : <div className="meat-packed"><span>{packed.more ? 'Packed so far' : 'Packed price'}<small>{packed.detail} · ordered {money(packed.ordered)}</small></span><strong>{money(packed.amount)}</strong></div>
+                    })()}
+                  </div>
+                  ) : (
                   <div className="req-line-row clickable" onClick={toggleOpen} role="button" tabIndex={0} aria-expanded={isOpen} onKeyDown={e => { if (e.key === 'Enter') toggleOpen() }}>
                     <button
                       type="button"
@@ -2030,15 +2059,37 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                       <svg className="req-line-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M6 9l6 6 6-6" /></svg>
                     </span>
                   </div>
+                  )}
                   {isOpen && (
                     <div className="req-line-detail">
+                      {weightBased && (
+                        <>
+                          <div className="meat-tiles">
+                            <div className="meat-tile amount"><span>Give</span><strong>{plan.lbs} lb</strong></div>
+                            {trayText && <div className="meat-tile each"><span>{plan.trays ? (plan.trays === 1 ? '1 tray' : `${plan.trays} trays, each`) : 'Each tray'}</span><strong>{trayText}</strong></div>}
+                            {canViewItemPrice && <div className="meat-tile"><span>Ordered</span><strong>{money((parseFloat(item.price) || 0) * requested)}</strong><small>{money(item.price)}/{unitWord}</small></div>}
+                          </div>
+                          {cuts.length > 0 && (
+                            <div className="meat-prep">
+                              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12" /></svg>
+                              <div><span>How to cut instructions</span>{cuts.map((cut, i) => <strong key={i}>{cut}</strong>)}</div>
+                            </div>
+                          )}
+                          {canFulfill && !fulfilled && (
+                            <button type="button" className="meat-scan-btn" onClick={() => setShowScanner(true)}>
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M7 8v8M9 8v8M12 8v8M15 8v8M17 8v8" /></svg>
+                              Scan tray {pkgs.length + 1}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {!weightBased && (
                       <div className="order-line-facts">
                         {item.image?.src && <img src={item.image.src} alt="" className="packing-item-img" />}
                         <div className="fulfill-item-meta">
                           {item.sku && <span className="packing-sku">SKU: {item.sku}</span>}
                           {canViewItemPrice && <span className="packing-unit-price">{money(item.price)}/{weightBased ? 'tray' : 'ea'}</span>}
                           {canViewItemPrice && <span className="packing-line-total">= {money((parseFloat(item.price) || 0) * requested)}</span>}
-                          {trayRange && <span className="fulfill-expected">Expected: {(trayRange.min * requested).toFixed(1)}–{(trayRange.max * requested).toFixed(1)} lbs</span>}
                           {scan?.verified && (
                             <span className={`fulfill-badge ${scan.barcode === 'manual' ? 'fulfill-badge-manual' : 'fulfill-badge-scanned'}`}>
                               {scan.barcode === 'manual' ? 'Manual entry' : 'Scanned'}
@@ -2046,6 +2097,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                           )}
                         </div>
                       </div>
+                      )}
 
                       {scan?.verified && scannedPrice != null && (
                         <div className="fulfill-scan-result">
@@ -2065,12 +2117,12 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                             </div>
                           ))}
                           <div className="fulfill-pkg-total">
-                            <span>{pkgs.length}/{requested} trays</span>
+                            <span>{pkgs.length} {pkgs.length === 1 ? 'tray' : 'trays'} · of {plan.lbs} lbs</span>
                             <span> · <strong>{total.toFixed(3)} lbs</strong></span>
                             {canViewItemPrice && <span> · <strong>${totalPrice.toFixed(2)}</strong></span>}
                             {expectedMin != null && (
                               <span className={`fulfill-range ${total >= expectedMin && total <= expectedMax ? 'in-range' : total < expectedMin ? 'under-range' : 'over-range'}`}>
-                                {total < expectedMin ? `Need ${(expectedMin - total).toFixed(2)} more lbs` : total > expectedMax ? 'Over weight' : 'In range'}
+                                {total < expectedMin ? `Need ${(plan.lbs - total).toFixed(2)} more lbs` : total > expectedMax ? 'Over weight' : 'In range'}
                               </span>
                             )}
                           </div>
