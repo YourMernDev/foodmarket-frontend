@@ -171,7 +171,7 @@ const DEFAULT_CONFIG = {
         { id: 'creditMemo.viewSection', label: 'Show Credit Memo in the menu' },
         { id: 'creditMemo.vendor', label: 'Create vendor credit memos' },
         { id: 'creditMemo.customer', label: 'Create customer credit memos' },
-        { id: 'creditMemo.amend', label: 'Amend or reopen vendor credit memos (with a reason; old versions are kept)' },
+        { id: 'creditMemo.amend', label: 'Amend and reopen vendor credit memos' },
       ],
     },
     {

@@ -1427,9 +1427,33 @@ function cleanFrontEndRoles(frontEndRoles) {
   return (frontEndRoles || []).filter(role => role.id).map(seedMeasurementPermissions)
 }
 
-function RoleEditor({ role, permissionGroups, onChange, onDelete, isOnly, onConfirmDelete, frontEndLevel = false }) {
+// Search box over the access level list.
+function AccessLevelSearch({ value, onChange, shown, total }) {
+  return (
+    <div style={{ margin: '12px 0' }}>
+      <input className="form-input" type="search" value={value} onChange={e => onChange(e.target.value)} placeholder="Search by access level or permission…" aria-label="Search access levels" />
+      {value.trim() && <small style={{ display: 'block', marginTop: 6, opacity: 0.7 }}>{shown ? `${shown} of ${total} access levels` : 'No access level matches.'}</small>}
+    </div>
+  )
+}
+
+// null = the access level does not match the search; [] = it matches by name; otherwise the matching permission labels it has.
+function accessLevelMatch(role, permissionGroups, search) {
+  const query = search.trim().toLowerCase()
+  if (!query) return []
+  if (`${role.name || ''} ${role.description || ''}`.toLowerCase().includes(query)) return []
+  const granted = role.permissions || []
+  const labels = []
+  permissionGroups.forEach(group => (group.permissions || []).forEach(permission => {
+    if ((granted.includes('*') || granted.includes(permission.id)) && (permission.label.toLowerCase().includes(query) || group.label.toLowerCase().includes(query))) labels.push(permission.label)
+  }))
+  return labels.length ? labels : null
+}
+
+function RoleEditor({ role, permissionGroups, onChange, onDelete, isOnly, onConfirmDelete, frontEndLevel = false, search = '', matched = [] }) {
   const [expanded, setExpanded] = useState(false)
-  const [permSearch, setPermSearch] = useState('')
+  const [typedPermSearch, setPermSearch] = useState(null)
+  const permSearch = typedPermSearch ?? (matched.length ? search.trim() : '')
   const permissions = role.permissions || []
   const levelWord = frontEndLevel ? 'front end access level' : 'access level'
   const fullAccess = permissions.includes('*')
@@ -1447,7 +1471,10 @@ function RoleEditor({ role, permissionGroups, onChange, onDelete, isOnly, onConf
         <span className="settings-dept-dot" style={{ background: frontEndLevel ? '#d97706' : fullAccess ? '#10b981' : '#3b82f6' }} />
         <span className="settings-dept-main">
           <strong>{role.name || `Unnamed ${levelWord}`}</strong>
-          <small>{fullAccess ? 'Full access' : `${permissions.length} permissions`}</small>
+          <small>
+            {fullAccess ? 'Full access' : `${permissions.length} permissions`}
+            {matched.length > 0 && !fullAccess ? ` · has ${matched.slice(0, 3).join(', ')}${matched.length > 3 ? ` +${matched.length - 3} more` : ''}` : ''}
+          </small>
         </span>
         <span className="settings-expand-icon">{expanded ? '▲' : '▼'}</span>
       </button>
@@ -3472,6 +3499,7 @@ export default function SettingsTab({ config, onSave, token }) {
   const saveOkRef = useRef(false)
   useRegisterGlobalSave(true, async () => { await handleSave(); return saveOkRef.current })
   const [deptSub, setDeptSub] = useState('departments')
+  const [levelSearch, setLevelSearch] = useState('')
   const [biz, setBiz] = useState(config.businessName || '')
   const [bizAddress, setBizAddress] = useState(config.businessAddress || '')
   const [bizPhone, setBizPhone] = useState(config.businessPhone || '')
@@ -4228,11 +4256,14 @@ export default function SettingsTab({ config, onSave, token }) {
                   <div className="settings-help-box">
                     Access levels are permission templates. Assign one access level to each employee, then that employee gets those access rules after login.
                   </div>
+                  <AccessLevelSearch value={levelSearch} onChange={setLevelSearch} total={roles.length} shown={roles.filter(role => accessLevelMatch(role, permissionGroups, levelSearch)).length} />
                   <div className="settings-dept-list">
-                    {roles.map(role => (
+                    {roles.map(role => [role, accessLevelMatch(role, permissionGroups, levelSearch)]).filter(([, matched]) => matched).map(([role, matched]) => (
                       <RoleEditor
                         key={role.id}
                         role={role}
+                        search={levelSearch}
+                        matched={matched}
                         permissionGroups={permissionGroups}
                         onChange={updateRole}
                         onDelete={deleteRole}
@@ -4256,11 +4287,14 @@ export default function SettingsTab({ config, onSave, token }) {
                     and a <strong>Front End Access Level</strong> (clock-number sign-in on front end devices). Pick each person's front end access level under Employees.
                     Someone with no front end access level can only sign in with email.
                   </div>
+                  <AccessLevelSearch value={levelSearch} onChange={setLevelSearch} total={frontEndRoles.length} shown={frontEndRoles.filter(role => accessLevelMatch(role, permissionGroups, levelSearch)).length} />
                   <div className="settings-dept-list">
-                    {frontEndRoles.map(role => (
+                    {frontEndRoles.map(role => [role, accessLevelMatch(role, permissionGroups, levelSearch)]).filter(([, matched]) => matched).map(([role, matched]) => (
                       <RoleEditor
                         key={role.id}
                         role={role}
+                        search={levelSearch}
+                        matched={matched}
                         permissionGroups={permissionGroups}
                         onChange={updateFrontEndRole}
                         onDelete={deleteFrontEndRole}

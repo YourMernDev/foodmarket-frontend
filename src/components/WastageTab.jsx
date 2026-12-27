@@ -1055,11 +1055,14 @@ function WastageRecordView({ config, session, access, recordType }) {
     }
   }
 
+  // Waiting / not yet credited: still waiting on a decision, or sent back and not credited yet.
+  const pendingCredit = e => (e.return_decision === 'WAITING' || (e.return_decision === 'SEND_BACK' && e.processed_status !== 'CREDITED') ? Number(e.total_cost || 0) : 0)
   const totals = entries.reduce((acc, e) => {
     acc.qty += Number(e.quantity || 0)
     acc.cost += Number(e.total_cost || 0)
+    acc.pending += pendingCredit(e)
     return acc
-  }, { qty: 0, cost: 0 })
+  }, { qty: 0, cost: 0, pending: 0 })
 
   // Group entries by date for display
   const grouped = entries.reduce((acc, e) => {
@@ -1127,11 +1130,12 @@ function WastageRecordView({ config, session, access, recordType }) {
             <div>
               <div className="wastage-field-label">Condition <span className="wastage-required-mark">*</span></div>
               <div className="wastage-condition-row">
-                {allConditions.map(c => (
-                  <button key={c} type="button" className={`wastage-condition-btn${conditionType === c ? ' active' : ''}`} onClick={() => setConditionType(conditionType === c ? '' : c)}>
-                    {WASTAGE_CONDITION_ICONS[c] ? `${WASTAGE_CONDITION_ICONS[c]} ` : ''}{c}
-                  </button>
-                ))}
+                <select className="wastage-select wastage-condition-select" aria-label="Condition" data-search value={conditionType} onChange={e => setConditionType(e.target.value)}>
+                  <option value="">— pick a condition —</option>
+                  {allConditions.map(c => (
+                    <option key={c} value={c}>{WASTAGE_CONDITION_ICONS[c] ? `${WASTAGE_CONDITION_ICONS[c]} ` : ''}{c}</option>
+                  ))}
+                </select>
                 {canManageConditions && (
                   <button type="button" className="wastage-add-condition-btn" onClick={openManageConditions}>+ Add Condition</button>
                 )}
@@ -1717,6 +1721,12 @@ function WastageRecordView({ config, session, access, recordType }) {
               <span>Total Loss</span>
               <strong>{money(totals.cost)}</strong>
             </div>
+            {totals.pending > 0 && (
+              <div className="timeclock-status">
+                <span>Waiting / Not Yet Credited</span>
+                <strong>{money(totals.pending)}</strong>
+              </div>
+            )}
           </section>
 
           {canSubmit && (

@@ -117,7 +117,7 @@ export default function PosEntryItems({ lines, limit = 30, canDo, canPrice, busy
     <section className="pe-section pe-all">
       <h4>Items &amp; prices <span>{shown.length === rows.length ? `${rows.length} items` : `${shown.length} of ${rows.length} items`}</span></h4>
       <p className="pe-count"><b>{rows.length} items:</b> {nEnter} to enter in POS · {nGone} returned or damaged (nothing to enter) · {rows.length - nEnter - nGone} no change{nIssue - nGone > 0 ? ` · ${nIssue - nGone} with a smaller issue (partial / not ordered)` : ''}</p>
-      <p className="pe-hint">Cost from the invoice (after free cases) next to what Markt POS has. “New retail” is your plan — it is saved and printed on the price change sheet, but never sent to Markt POS.</p>
+      <p className="pe-hint">Cost from the invoice (after free cases) next to what Markt POS has now (as of the last check — press “Check again” after changing something in Markt POS). “New retail” is your plan — it is saved and printed on the price change sheet, but never sent to Markt POS.</p>
 
       <div className="pe-chips pe-all-chips">
         {statusChips.map(([id, label, n]) => <button key={id} className={status === id ? 'on' : ''} onClick={() => setStatus(id)}>{label}<span>{n}</span></button>)}

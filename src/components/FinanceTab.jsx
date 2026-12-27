@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchFinanceInvoices, fetchFinanceVendors, saveFinanceInvoice, deleteFinanceInvoice, uploadFinanceDocument } from '../api.js'
+import { fetchFinanceInvoices, fetchFinanceVendors, saveFinanceInvoice, deleteFinanceInvoice, uploadFinanceDocument, financeInvoiceCredit } from '../api.js'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import Pagination from './Pagination.jsx'
 import { useServerList } from '../useServerList.js'
@@ -17,7 +17,7 @@ import { termsDays } from '../paymentTerms.js'
 // everything else opens the invoice form. Invoice Status lives in the form only.
 // Assigned To, Inventory Notes and Missing/Damage/Return were dropped from the
 // screen as not Finance's job — their columns are still sent back as saved.
-// "Has previous credit" is a yes/no + note — linking it to Credit Memos comes later.
+// "Has previous credit": vendor credit memos linked to the invoice (confirmed when the vendor takes them off), or a yes/no + note.
 
 // One Finance list per department; the screen shows one at a time, or all of
 // them together with a Department column ("All departments") (dropdown in
@@ -46,6 +46,8 @@ const BLANK_FORM = {
 }
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const creditsTotal = inv => (inv.credits || []).reduce((sum, credit) => sum + credit.total, 0)
+const toPayAfterCredit = inv => Math.max(0, Number(inv.amount || 0) - creditsTotal(inv))
 const formatMoney = value => currency.format(Number(value || 0))
 
 function ymd(d) { return d.toLocaleDateString('en-CA') } // YYYY-MM-DD local
@@ -213,9 +215,13 @@ export default function FinanceTab({ session, toast }) {
     { id: 'amount', label: 'Amount', align: 'right', width: 120, nowrap: true, render: inv => formatMoney(inv.amount), sortable: true },
     {
       id: 'credit', label: 'Previous Credit', width: 140,
-      render: inv => Number(inv.has_prev_credit) === 1
-        ? <span className="fin-flag info" title={inv.credit_notes || ''}>Yes{inv.credit_notes ? ` — ${inv.credit_notes}` : ''}</span>
-        : '—',
+      render: inv => inv.credits?.length
+        ? <span className="fin-flag info" title={`To pay after credit ${currency.format(toPayAfterCredit(inv))}`}>
+            {inv.credits.map(credit => credit.number).join(', ')} · {currency.format(creditsTotal(inv))}{inv.credits.every(credit => credit.applied) ? ' ✓' : ''}
+          </span>
+        : Number(inv.has_prev_credit) === 1
+          ? <span className="fin-flag info" title={inv.credit_notes || ''}>Yes{inv.credit_notes ? ` — ${inv.credit_notes}` : ''}</span>
+          : '—',
     },
     { id: 'notes', label: 'Notes', render: inv => <span className="fin-clip" title={inv.notes || ''}>{inv.notes || '—'}</span> },
   ])
@@ -379,7 +385,18 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [credits, setCredits] = useState(invoice?.credits || [])
   const [confirmDelete, setConfirmDelete] = useState(false)
+
+  // Confirm (or undo) that the vendor took a linked credit memo off this invoice, or unlink it.
+  async function creditAction(creditId, action) {
+    setSaving(true)
+    const res = await financeInvoiceCredit(token, invoice.id, creditId, action)
+    setSaving(false)
+    if (!res.ok) { setError(res.error || 'Could not update the credit.'); return }
+    setError('')
+    setCredits(res.invoice?.credits || [])
+  }
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [queuedDocs, setQueuedDocs] = useState([]) // new invoice: files picked before it exists
   const initial = useMemo(() => JSON.stringify(form), []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -569,16 +586,28 @@ function InvoiceForm({ token, invoice, department, vendors, usedNames, docNames,
               </div>
 
               <div className="fin-flags single">
-                <div className={`fin-flag-box ${form.hasPrevCredit ? 'on info' : ''}`}>
+                <div className={`fin-flag-box ${form.hasPrevCredit || credits.length ? 'on info' : ''}`}>
                   <label className="fin-check">
-                    <input type="checkbox" checked={form.hasPrevCredit} onChange={e => set('hasPrevCredit', e.target.checked)} />
+                    <input type="checkbox" checked={form.hasPrevCredit || credits.length > 0} disabled={credits.length > 0} onChange={e => set('hasPrevCredit', e.target.checked)} />
                     <span>Has previous credit</span>
                   </label>
+                  {credits.map(credit => (
+                    <div key={credit.id} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '6px 0' }}>
+                      <span style={{ flex: '1 1 220px' }}>
+                        <strong>{credit.number}</strong> · {currency.format(credit.total)}{credit.invoiceRef ? ` · for invoice ${credit.invoiceRef}` : ''}
+                        <small className="fin-hint" style={{ display: 'block' }}>{credit.applied ? `Taken off by the vendor · confirmed by ${credit.appliedBy || '—'}` : 'Not confirmed yet'}</small>
+                      </span>
+                      {!readOnly && (credit.applied
+                        ? <button type="button" className="fin-link" onClick={() => creditAction(credit.id, 'unapplied')}>Undo</button>
+                        : <>
+                            <button type="button" className="inv-btn" onClick={() => creditAction(credit.id, 'applied')}>Vendor took it off</button>
+                            <button type="button" className="fin-link" onClick={() => creditAction(credit.id, 'skip')}>Not on this invoice</button>
+                          </>)}
+                    </div>
+                  ))}
+                  {credits.length > 0 && <strong>To pay after credit: {currency.format(toPayAfterCredit({ amount: String(form.amount).replace(/,/g, ''), credits }))}</strong>}
                   {form.hasPrevCredit && (
-                    <>
-                      <textarea rows={2} value={form.creditNotes} onChange={e => set('creditNotes', e.target.value)} placeholder="Credit memo # / amount applied" />
-                      <small className="fin-hint">Linking to Credit Memos is coming later — write the memo number here for now.</small>
-                    </>
+                    <textarea rows={2} value={form.creditNotes} onChange={e => set('creditNotes', e.target.value)} placeholder="Note about a credit (memo # / amount)" />
                   )}
                 </div>
               </div>

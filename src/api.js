@@ -392,6 +392,13 @@ function enrichOrder(o) {
   }
 }
 
+// One page of completed online orders (Accounting → Online Orders).
+export async function fetchCompletedOrders(token, page = 1) {
+  const data = await fetchWithRetry(`${API_BASE}/orders?wc_status=completed&wc_page=${page}`, { headers: authHeaders(token) })
+  if (!data?.orders) return { ok: false, orders: [], hasMore: false }
+  return { ok: true, orders: data.orders.map(o => { try { return enrichOrder(o) } catch { return null } }).filter(Boolean), hasMore: !!data.hasMore }
+}
+
 export async function triggerOrdersSync(token) {
   try {
     await fetch(`${API_BASE}/orders/sync`, { headers: authHeaders(token) })
@@ -1198,6 +1205,23 @@ export async function fetchCreditMemoEvidencePhotos(token, id) {
   } catch (error) {
     throw new Error(error?.message || 'Could not load evidence photos.')
   }
+}
+
+async function creditMemoAction(token, id, action, body) {
+  try {
+    const res = await fetch(`${API_BASE}/credit-memos/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: authHeaders(token), body: JSON.stringify(body) })
+    return { ...(await safeJson(res)), ok: res.ok }
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+export const amendCreditMemo = (token, id, body) => creditMemoAction(token, id, 'amend', body)
+export const reopenCreditMemo = (token, id, body) => creditMemoAction(token, id, 'reopen', body)
+
+export async function fetchCreditMemoRevisions(token, id) {
+  try {
+    const res = await fetch(`${API_BASE}/credit-memos/${encodeURIComponent(id)}/revisions`, { headers: authHeaders(token) })
+    const data = await safeJson(res)
+    return res.ok && Array.isArray(data) ? { ok: true, rows: data } : { ok: false, error: data?.error }
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
 }
 
 export async function updateCreditMemo(token, id, updates) {
@@ -3367,6 +3391,7 @@ export const fetchFinanceInvoices = (token, params) => financeCall(token, `invoi
 export const fetchFinanceVendors = token => financeCall(token, 'vendors')
 export const saveFinanceInvoice = (token, id, fields) => financeCall(token, id ? `invoices/${id}` : 'invoices', { method: id ? 'PATCH' : 'POST', body: fields })
 export const deleteFinanceInvoice = (token, id) => financeCall(token, `invoices/${id}`, { method: 'DELETE' })
+export const financeInvoiceCredit = (token, invoiceId, creditId, action) => financeCall(token, `invoices/${invoiceId}/credits/${creditId}`, { method: 'POST', body: { action } })
 export const fetchFinanceDocuments = (token, invoiceId) => financeCall(token, `invoices/${invoiceId}/documents`)
 export const deleteFinanceDocument = (token, invoiceId, docId) => financeCall(token, `invoices/${invoiceId}/documents/${docId}`, { method: 'DELETE' })
 

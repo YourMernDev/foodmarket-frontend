@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fetchPettyCash, savePettyCashCount, savePettyCashSetAmount, savePettyCashPar, savePettyCashMove, removePettyCashMove } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
@@ -151,16 +151,17 @@ function loadDraft() {
 }
 
 // + / − rows for every bill and roll, used by the pop-ups.
-function DenomGrid({ counts, setCounts }) {
+function DenomGrid({ counts, setCounts, keys = null }) {
   const bump = (key, by) => setCounts(c => ({ ...c, [key]: Math.max(0, (Number(c[key]) || 0) + by) }))
   const typeCount = (key, raw) => {
     const v = String(raw).replace(/\D+/g, '').slice(0, 6)
     setCounts(c => ({ ...c, [key]: v === '' ? '' : Number(v) }))
   }
-  return GROUPS.map(g => (
+  const shownIn = g => PETTY_CASH_DENOMS[g.id].filter(d => !keys || keys.includes(d.key))
+  return GROUPS.filter(g => shownIn(g).length).map(g => (
     <div key={g.id} className="ptc-mini-group">
       <div className="ptc-mini-title">{g.label}</div>
-      {PETTY_CASH_DENOMS[g.id].map(d => {
+      {shownIn(g).map(d => {
         const n = Number(counts[d.key]) || 0
         return (
           <div key={d.key} className={`ptc-mini-row${n ? ' has' : ''}`}>
@@ -174,6 +175,126 @@ function DenomGrid({ counts, setCounts }) {
       })}
     </div>
   ))
+}
+
+const countsTotal = counts => ALL_DENOMS.reduce((sum, d) => sum + (Number(counts[d.key]) || 0) * d.cents, 0)
+
+// Bank trip: from the records and the carry amounts, what to take to the bank and what to bring back.
+// Saved as a money-out and a money-in, both with reason "bank".
+function BankTripModal({ par, have, me, people, onClose, onSave, onSetPar }) {
+  const [plan] = useState(() => {
+    const take = {}, bring = {}
+    if (par && have) {
+      ALL_DENOMS.forEach(d => {
+        const extra = Math.max(0, Number(have[d.key]) || 0) - (Number(par[d.key]) || 0)
+        if (extra > 0) take[d.key] = extra
+        if (extra < 0) bring[d.key] = -extra
+      })
+    }
+    return { take, bring }
+  })
+  const [take, setTake] = useState(plan.take)
+  const [bring, setBring] = useState(plan.bring)
+  const [takeAll, setTakeAll] = useState(false)
+  const [bringAll, setBringAll] = useState(false)
+  const [who, setWho] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [acceptGap, setAcceptGap] = useState(false)
+  const [gapNote, setGapNote] = useState('')
+  const takeSaved = useRef(false)
+  const takeTotal = countsTotal(take)
+  const bringTotal = countsTotal(bring)
+  const gap = bringTotal - takeTotal - (countsTotal(plan.bring) - countsTotal(plan.take))
+  const notGiven = ALL_DENOMS.map(d => ({ d, n: (plan.bring[d.key] || 0) - (Number(bring[d.key]) || 0) })).filter(x => x.n > 0)
+  const notGivenText = notGiven.map(({ d, n }) => (d.group === 'rolls' ? `${d.name}: ${n} roll${n === 1 ? '' : 's'}` : `${d.btn} bills: ${n}`)).join(', ')
+  const gapOk = gap === 0 || (acceptGap && gapNote.trim())
+  const nothingToDo = !Object.keys(plan.take).length && !Object.keys(plan.bring).length
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  async function save() {
+    setSaving(true)
+    const asCounts = c => Object.fromEntries(ALL_DENOMS.map(d => [d.key, Number(c[d.key]) || 0]))
+    const person = who.trim()
+    const notes = ['Bank trip', notGivenText && `bank did not have ${notGivenText}`, gap !== 0 && `${fmt(Math.abs(gap))} ${gap < 0 ? 'missing' : 'extra'}: ${gapNote.trim()}`]
+      .filter(Boolean).join(' · ').slice(0, 500)
+    let ok = true
+    if (takeTotal && !takeSaved.current) {
+      ok = await onSave({ direction: 'out', reason: 'bank', placedBy: me || '', takenBy: person, register: '', counts: asCounts(take), notes })
+      takeSaved.current = ok
+    }
+    if (ok && bringTotal) ok = await onSave({ direction: 'in', reason: 'bank', placedBy: person, takenBy: me || '', register: '', counts: asCounts(bring), notes })
+    setSaving(false)
+    if (ok) onClose()
+  }
+
+  const section = (label, counts, setCounts, planned, showAll, setShowAll, sum) => (
+    <>
+      <div className="ptc-tot-head"><span>{label}</span><b>{fmt(sum)}</b></div>
+      {!showAll && !Object.keys(planned).length && <div className="ptc-tot-none">Nothing</div>}
+      <DenomGrid counts={counts} setCounts={setCounts} keys={showAll ? null : Object.keys(planned)} />
+      {!showAll && <button className="ptc-link" onClick={() => setShowAll(true)}>Add something else</button>}
+    </>
+  )
+
+  return createPortal(
+    <div className="ptc-modal-back" onClick={onClose}>
+      <div className="ptc-modal" role="dialog" aria-label="Bank trip" onClick={e => e.stopPropagation()}>
+        <div className="ptc-modal-head in">
+          <b>🏦 Bank trip</b>
+          <button className="ptc-modal-x" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <div className="ptc-modal-body">
+          {!par ? (
+            <>
+              <div className="ptc-par-intro">First set how many of each roll and bill the fund should keep. Then this screen works out what to take and bring back.</div>
+              {onSetPar && <button className="ptc-link" onClick={() => { onClose(); onSetPar() }}>Set carry amounts</button>}
+            </>
+          ) : !have ? (
+            <div className="ptc-par-intro">Count the fund and save it once. After that this screen works out what to take and bring back.</div>
+          ) : (
+            <>
+              <div className="ptc-par-intro">
+                {nothingToDo ? 'By the records the fund has exactly what it should. No bank trip needed.' : 'Worked out from the records. Change a number only if the bank gave you something different.'}
+              </div>
+              {section('Take to the bank', take, setTake, plan.take, takeAll, setTakeAll, takeTotal)}
+              {section('Bring back', bring, setBring, plan.bring, bringAll, setBringAll, bringTotal)}
+              {notGiven.length > 0 && <div className="ptc-warn">Bank did not have: {notGivenText}. The next bank trip will list it again.</div>}
+              {gap < 0 && (
+                <div className="ptc-warn">
+                  <b>{fmt(-gap)} is not entered yet.</b> If you brought that money back as bills, add the bills under Bring back.
+                  {!bringAll && <> <button className="ptc-link" onClick={() => setBringAll(true)}>Add the bills</button></>}
+                </div>
+              )}
+              {gap > 0 && <div className="ptc-warn"><b>{fmt(gap)} more than expected.</b> Check the numbers.</div>}
+              {gap !== 0 && (
+                <label className="ptc-field">
+                  <span><input type="checkbox" checked={acceptGap} onChange={e => setAcceptGap(e.target.checked)} /> The money really is {gap < 0 ? 'missing' : 'extra'} — save anyway</span>
+                  {acceptGap && <input value={gapNote} maxLength={200} onChange={e => setGapNote(e.target.value)} placeholder="What happened?" />}
+                </label>
+              )}
+              <label className="ptc-field">
+                <span>Who is going to the bank</span>
+                <input list="ptc-people" value={who} maxLength={120} onChange={e => setWho(e.target.value)} placeholder="Pick or type a name" />
+                <datalist id="ptc-people">{(people || []).map(name => <option key={name} value={name} />)}</datalist>
+              </label>
+            </>
+          )}
+        </div>
+        <div className="ptc-modal-foot">
+          <button className="ptc-set-cancel-dark" onClick={onClose}>Close</button>
+          {par && have && (
+            <button className="ptc-save" disabled={(!takeTotal && !bringTotal) || !who.trim() || !gapOk || saving} onClick={save}>{saving ? 'Saving…' : "I'm back — save it"}</button>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
 }
 
 // Exchange pop-up (anyone counting the fund): what you put in → what you need.
@@ -454,6 +575,9 @@ export default function PettyCashTab({ session, toast }) {
   const diff = setAmount === null ? null : total - setAmount
   const expDiff = expected === null ? null : total - expected
   const anyCounted = ALL_DENOMS.some(d => (Number(counts[d.key]) || 0) > 0)
+  // Before anyone counts, Totals shows what is in the box by the records.
+  const byRecords = !anyCounted && !!expectedCounts
+  const shownCounts = byRecords ? Object.fromEntries(ALL_DENOMS.map(d => [d.key, Math.max(0, expectedCounts[d.key] || 0)])) : counts
   const canViewTotals = !!data?.canViewTotals
 
   function bump(key, by) {
@@ -588,6 +712,7 @@ export default function PettyCashTab({ session, toast }) {
           <button className="ptc-move-btn ex" onClick={() => setMoveDir('ex')}>⇄ Exchange</button>
           {data.canMove && <button className="ptc-move-btn out" onClick={() => setMoveDir('out')}>↗ Give out</button>}
           {data.canMove && <button className="ptc-move-btn in" onClick={() => setMoveDir('in')}>↙ Add in</button>}
+          {data.canMove && data.canViewTotals && <button className="ptc-move-btn bank" onClick={() => setMoveDir('bank')}>🏦 Bank trip</button>}
         </div>
       )}
 
@@ -633,20 +758,21 @@ export default function PettyCashTab({ session, toast }) {
 
       {view === 'totals' && (
         <div className="ptc-totals">
+          {byRecords && <div className="ptc-par-intro">In the box by the records. Start counting to see your own count here.</div>}
           {GROUPS.map(g => {
-            const rows = PETTY_CASH_DENOMS[g.id].filter(d => (Number(counts[d.key]) || 0) > 0)
+            const rows = PETTY_CASH_DENOMS[g.id].filter(d => (Number(shownCounts[d.key]) || 0) > 0)
             return (
               <div key={g.id} className="ptc-tot-group">
-                <div className="ptc-tot-head"><span>{g.label}</span><b>{fmt(groupCents(counts, g.id))}</b></div>
-                {rows.length === 0 ? <div className="ptc-tot-none">None counted</div> : rows.map(d => (
+                <div className="ptc-tot-head"><span>{g.label}</span><b>{fmt(groupCents(shownCounts, g.id))}</b></div>
+                {rows.length === 0 ? <div className="ptc-tot-none">{byRecords ? 'None' : 'None counted'}</div> : rows.map(d => (
                   <div key={d.key} className="ptc-tot-line">
-                    <span>{counts[d.key]} × {rowLabel(d, g.id)}</span><span>{fmt(counts[d.key] * d.cents)}</span>
+                    <span>{shownCounts[d.key]} × {rowLabel(d, g.id)}</span><span>{fmt(shownCounts[d.key] * d.cents)}</span>
                   </div>
                 ))}
               </div>
             )
           })}
-          <div className="ptc-tot-grand"><span>Total</span><b>{fmt(total)}</b></div>
+          <div className="ptc-tot-grand"><span>{byRecords ? 'Total by the records' : 'Total'}</span><b>{fmt(byRecords ? expected : total)}</b></div>
           {setAmount !== null && (
             <div className="ptc-tot-line ptc-tot-vs"><span>Set amount {fmt(setAmount)}</span>{anyCounted ? <DiffBadge diff={diff} /> : <span>—</span>}</div>
           )}
@@ -760,6 +886,10 @@ export default function PettyCashTab({ session, toast }) {
       )}
       {moveDir === 'ex' && (
         <ExchangeModal registers={data?.registers} onClose={() => setMoveDir(null)} onSave={saveMove} />
+      )}
+      {moveDir === 'bank' && (
+        <BankTripModal par={parCounts} have={expectedCounts} me={data?.me} people={data?.people} onClose={() => setMoveDir(null)} onSave={saveMove}
+          onSetPar={data?.canSetAmount ? () => setParOpen(true) : null} />
       )}
       {(moveDir === 'out' || moveDir === 'in') && (
         <MoveModal direction={moveDir} me={data?.me} people={data?.people} registers={data?.registers} expectedCounts={expectedCounts} onClose={() => setMoveDir(null)} onSave={saveMove} />
