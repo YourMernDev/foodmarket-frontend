@@ -24,6 +24,25 @@ const WORK_ACTION_MODALS = {
   continue: { targetStatus: 'in_progress', title: 'Continue Task', question: 'What will you be working on?', placeholder: 'e.g. Continuing biryani preparation from where it was stopped.', required: true, confirmLabel: 'Continue Task' },
 }
 
+// Shown when the server answers that the person is already working on another task.
+function SwitchReasonField({ running, value, onChange }) {
+  return (
+    <div style={{ marginTop: 10 }}>
+      <p style={{ fontWeight: 600, marginBottom: 6 }}>
+        You are already working on {running.length ? `"${running.join('", "')}"` : 'another task'}. It will be paused. Why are you switching? *
+      </p>
+      <textarea
+        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid var(--border)', background: 'var(--surface2)', color: 'var(--text1)', font: 'inherit', resize: 'vertical', boxSizing: 'border-box' }}
+        placeholder="e.g. Truck arrived, unloading first"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        rows={2}
+        autoFocus
+      />
+    </div>
+  )
+}
+
 const ACTIVITY_ACTION_LABELS = {
   STARTED: 'Started',
   PAUSED: 'Paused',
@@ -840,10 +859,10 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
   // Active Tasks cards and the existing Mark Complete workflow. Throws on
   // failure (e.g. the backend rejecting a missing required note) so callers
   // can show the error inline instead of silently doing nothing.
-  async function setWorkStatus(taskId, workStatus, note = '') {
+  async function setWorkStatus(taskId, workStatus, note = '', switchReason = '') {
     if (hasBackend && session?.token) {
-      const saved = await apiUpdateTask(session.token, taskId, { workStatus, note })
-      if (saved?.job) syncTasks(tasks.map(t => t.id === taskId ? saved.job : t))
+      const saved = await apiUpdateTask(session.token, taskId, { workStatus, note, ...(switchReason ? { switchReason } : {}) })
+      if (saved?.job) syncTasks(withPaused(tasks.map(t => t.id === taskId ? saved.job : t), saved.paused))
     } else {
       const nowIso = new Date().toISOString()
       syncTasks(tasks.map(t => {
@@ -863,24 +882,50 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
     }
   }
 
+  // Tasks the server paused because another one was started (one running task per person).
+  function withPaused(list, paused) {
+    if (!Array.isArray(paused) || !paused.length) return list
+    const byId = new Map(paused.map(p => [p.id, p]))
+    return list.map(t => byId.get(t.id) || t)
+  }
+
+  function reloadTasks() {
+    if (!hasBackend || !session?.token) return
+    fetchTasks(session.token).then(data => {
+      if (Array.isArray(data)) { setTasks(data); writeJson(TASKS_KEY, data) }
+    }).catch(() => {})
+  }
+
+  // A refused start: "already working on X" asks why we switch; any other 409 means the screen was behind.
+  function startProblem(err) {
+    if (err?.data?.needsSwitchReason) return { needsSwitch: err.data.running || [], error: '' }
+    if (err?.status === 409) reloadTasks()
+    return { error: err?.message || 'Could not save.' }
+  }
+
   function openWorkActionModal(kind, taskId) {
-    setWorkActionModal({ kind, taskId, note: '', error: '', submitting: false })
+    setWorkActionModal({ kind, taskId, note: '', switchReason: '', needsSwitch: null, error: '', submitting: false })
   }
 
   async function submitWorkActionModal() {
     const cfg = WORK_ACTION_MODALS[workActionModal.kind]
     const note = workActionModal.note.trim()
+    const switchReason = (workActionModal.switchReason || '').trim()
     if (cfg.required && !note) {
       setWorkActionModal(m => ({ ...m, error: 'This field is required.' }))
       return
     }
+    if (workActionModal.needsSwitch && !switchReason) {
+      setWorkActionModal(m => ({ ...m, error: 'Say why you are switching.' }))
+      return
+    }
     setWorkActionModal(m => ({ ...m, submitting: true, error: '' }))
     try {
-      await setWorkStatus(workActionModal.taskId, cfg.targetStatus, note)
+      await setWorkStatus(workActionModal.taskId, cfg.targetStatus, note, switchReason)
       setWorkActionModal(null)
       loadTaskActivity(workActionModal.taskId)
     } catch (err) {
-      setWorkActionModal(m => ({ ...m, submitting: false, error: err.message || 'Could not save.' }))
+      setWorkActionModal(m => ({ ...m, submitting: false, ...startProblem(err) }))
     }
   }
 
@@ -920,14 +965,19 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
       setQuickStartModal(x => ({ ...x, error: 'Please describe what you will be working on.' }))
       return
     }
+    const switchReason = (m.switchReason || '').trim()
+    if (m.needsSwitch && !switchReason) {
+      setQuickStartModal(x => ({ ...x, error: 'Say why you are switching.' }))
+      return
+    }
     setQuickStartModal(x => ({ ...x, submitting: true, error: '' }))
     try {
-      const saved = await selfStartJob(session.token, { title, note })
-      if (saved?.job) syncTasks([saved.job, ...tasks])
+      const saved = await selfStartJob(session.token, { title, note, ...(switchReason ? { switchReason } : {}) })
+      if (saved?.job) syncTasks(withPaused([saved.job, ...tasks], saved.paused))
       setQuickStartModal(null)
       if (saved?.job) loadTaskActivity(saved.job.id)
     } catch (err) {
-      setQuickStartModal(x => ({ ...x, submitting: false, error: err.message || 'Could not start task.' }))
+      setQuickStartModal(x => ({ ...x, submitting: false, ...startProblem(err) }))
     }
   }
 
@@ -1259,6 +1309,13 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               rows={3}
               autoFocus
             />
+            {workActionModal.needsSwitch && (
+              <SwitchReasonField
+                running={workActionModal.needsSwitch}
+                value={workActionModal.switchReason}
+                onChange={value => setWorkActionModal(m => ({ ...m, switchReason: value }))}
+              />
+            )}
             {workActionModal.error && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{workActionModal.error}</div>}
             <div className="tc-confirm-btns">
               <button className="tc-confirm-ok" disabled={workActionModal.submitting} onClick={submitWorkActionModal}>
@@ -2356,6 +2413,13 @@ export default function TasksTab({ config, dept, session, access, adminOverride 
               onChange={e => setQuickStartModal({ ...quickStartModal, note: e.target.value })}
               rows={3}
             />
+            {quickStartModal.needsSwitch && (
+              <SwitchReasonField
+                running={quickStartModal.needsSwitch}
+                value={quickStartModal.switchReason || ''}
+                onChange={value => setQuickStartModal(m => ({ ...m, switchReason: value }))}
+              />
+            )}
             {quickStartModal.error && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{quickStartModal.error}</div>}
             <div className="tc-confirm-btns">
               <button className="tc-confirm-ok" disabled={quickStartModal.submitting} onClick={submitQuickStart}>

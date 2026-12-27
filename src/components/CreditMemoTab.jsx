@@ -2358,6 +2358,9 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
 
   const canVendor   = access.has('creditMemo.vendor')   || access.has('*')
   const canCustomer = access.has('creditMemo.customer') || access.has('*')
+  const canAmend    = access.has('*') || (access.has('creditMemo.vendor') && access.has('creditMemo.amend'))
+  // Reopen a Received vendor memo (a reason is required; the old version is kept).
+  const [reopenModal, setReopenModal] = useState(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -2381,9 +2384,32 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
 
   async function handleAction(memo, newStatus, extra = {}) {
     setActionLoading(memo.id)
-    await updateCreditMemo(session?.token, memo.id, { status: newStatus, ...extra })
+    const result = await updateCreditMemo(session?.token, memo.id, { status: newStatus, ...extra })
     setActionLoading(null)
+    if (!result.ok) alert(result.error || 'Could not change this memo. Please try again.')
     load()
+  }
+
+  async function submitReopen() {
+    const reason = reopenModal.reason.trim()
+    if (!reason) {
+      setReopenModal(m => ({ ...m, error: 'Write the reason for reopening.' }))
+      return
+    }
+    setReopenModal(m => ({ ...m, submitting: true, error: '' }))
+    try {
+      const r = await fetch(`${API_BASE}/credit-memos/${reopenModal.memo.id}/reopen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.token}` },
+        body: JSON.stringify({ reason }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || 'Could not reopen this memo.')
+      setReopenModal(null)
+      load()
+    } catch (err) {
+      setReopenModal(m => ({ ...m, submitting: false, error: err.message }))
+    }
   }
 
   async function handleSendEmail(memo, toEmail) {
@@ -2485,7 +2511,15 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
                 icon: '$',
                 onClick: () => setRedeemModal(memo),
               },
-              memo.status !== 'void' && memo.status !== 'redeemed' && {
+              memo.type === 'vendor' && memo.status === 'received' && canAmend && {
+                key: 'reopen',
+                label: 'Reopen',
+                tone: 'info',
+                icon: '↺',
+                onClick: () => setReopenModal({ memo, reason: '', error: '', submitting: false }),
+              },
+              // A vendor memo is voided only while Pending (reopen a Received one first).
+              memo.status !== 'void' && memo.status !== 'redeemed' && (memo.type !== 'vendor' || memo.status === 'pending') && {
                 key: 'void',
                 label: 'Void',
                 tone: 'void',
@@ -2713,6 +2747,29 @@ function MemoHistory({ config, dept, session, access, historyType, setHistoryTyp
           onConfirm={() => { confirmModal.onConfirm(); setConfirmModal(null) }}
           onCancel={() => setConfirmModal(null)}
         />
+      )}
+
+      {reopenModal && (
+        <div className="tc-confirm-overlay">
+          <div className="tc-confirm-box">
+            <p style={{ fontWeight: 600, marginBottom: 8 }}>Reopen {reopenModal.memo.memo_number}? It goes back to Pending. Why? *</p>
+            <textarea
+              style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid var(--border)', background: 'var(--surface2)', color: 'var(--text1)', font: 'inherit', resize: 'vertical', boxSizing: 'border-box' }}
+              placeholder="e.g. The vendor only took part of it off"
+              value={reopenModal.reason}
+              onChange={e => setReopenModal(m => ({ ...m, reason: e.target.value }))}
+              rows={3}
+              autoFocus
+            />
+            {reopenModal.error && <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>{reopenModal.error}</div>}
+            <div className="tc-confirm-btns">
+              <button className="tc-confirm-ok" disabled={reopenModal.submitting} onClick={submitReopen}>
+                {reopenModal.submitting ? 'Saving…' : 'Reopen'}
+              </button>
+              <button className="tc-confirm-cancel" onClick={() => setReopenModal(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {redeemModal && (
