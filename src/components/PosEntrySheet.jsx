@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fetchPosEntry, fetchPosEntryQueue, savePosEntryPrices, markPosEntryDone, undoPosEntryDone, checkPosEntry, acceptPosEntryLine, sendPosEntryToPos, findPosEntryNewItems, sendPosEntryCorrection, markPosEntryCorrectionDone } from '../api.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
-import { BACK_END_BASE } from '../frontEnd.js'
+import { BACK_END_BASE, APP_BASE } from '../frontEnd.js'
 import PosEntryItems from './PosEntryItems.jsx'
 
 // POS Entry sheet (pos-entry.php): what to change in Markt POS for one received
@@ -554,7 +554,8 @@ export function openPosEntryTab(invoiceId) {
   const tab = window.open(`${BACK_END_BASE}/pos-entry/${encodeURIComponent(invoiceId)}`, '_blank')
   return !!tab
 }
-export const POS_ENTRY_PAGE_RE = /^\/staff\/pos-entry\/(\d+)\/?$/
+// The app can be served at '/' or '/staff/' (APP_BASE).
+export const POS_ENTRY_PAGE_RE = new RegExp(`^${APP_BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pos-entry/(\\d+)/?$`)
 
 // The full-page sheet for that tab (App.jsx renders it instead of the Dashboard).
 export function PosEntryPage({ session }) {

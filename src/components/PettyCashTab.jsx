@@ -11,7 +11,7 @@ import ConfirmModal from './ConfirmModal.jsx'
 // returned from a register) are manager-only (pettyCash.moves); anyone counting
 // can Exchange (bills in = change out, same total). All are logged; "Should have now" = last count + in − out.
 // History: everyone's with pettyCash.viewHistory, otherwise your own.
-// Carry amounts (managers): how many of each roll / coin / bill the fund always
+// Carry amounts (managers): how many of each roll / bill the fund always
 // keeps; the set amount is their total. Rows, Totals and History show keep / need.
 // Totals are re-worked on the server (petty-cash.php).
 
@@ -39,11 +39,14 @@ export const PETTY_CASH_DENOMS = {
     { key: 'bill_100', cents: 10000, btn: '$100', name: 'Bills' },
   ],
 }
-const GROUPS = [
+// Loose coins are not counted any more. Their keys stay in PETTY_CASH_DENOMS so that
+// History can still show older records that have them.
+const RECORD_GROUPS = [
   { id: 'rolls', label: 'Rolls' },
   { id: 'coins', label: 'Coins' },
   { id: 'bills', label: 'Bills' },
 ]
+const GROUPS = RECORD_GROUPS.filter(g => g.id !== 'coins')
 const ALL_DENOMS = GROUPS.flatMap(g => PETTY_CASH_DENOMS[g.id].map(d => ({ ...d, group: g.id })))
 // Must match PETTY_CASH_MOVE_REASONS in petty-cash.php.
 const MOVE_REASONS = {
@@ -132,7 +135,7 @@ function DiffBadge({ diff, suffix = '' }) {
 }
 
 function Breakdown({ counts, sign = '' }) {
-  return GROUPS.map(g => {
+  return RECORD_GROUPS.map(g => {
     const rows = PETTY_CASH_DENOMS[g.id].filter(d => counts?.[d.key])
     if (!rows.length) return null
     return (

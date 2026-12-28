@@ -75,6 +75,13 @@ const positive = (value) => (Number(value) > 0 ? String(Number(value)) : '')
 const cleanText = (value) => (/^(false|true|null)$/i.test(String(value ?? '')) ? '' : value)
 const yesNo = (value) => (Number(value) ? 'Yes' : 'No')
 
+// The newest finished count: "Counted 12" (typed in the store) or "Confirmed 12" (POS was right).
+function countSummary(row) {
+  const last = row.last_count
+  if (!last || last.qty === null) return ''
+  return `${last.how === 'confirmed' ? 'Confirmed' : 'Counted'} ${formatQuantity(last.qty)}`
+}
+
 function shippingSummary(row) {
   if (!positive(row.ship_weight_lb) && !positive(row.ship_length_in)) return ''
   const box =
@@ -100,6 +107,9 @@ function exportListingsCsv(rows, filename) {
     'Packed in',
     'Weight is enough',
     'Count OK',
+    'Last count',
+    'Counted by',
+    'Count date',
     'Has pictures',
     'Has measurements',
     'On website',
@@ -120,6 +130,9 @@ function exportListingsCsv(rows, filename) {
     packageLabel(row.ship_package_type),
     yesNo(row.ship_weight_only),
     yesNo(row.ok_count),
+    countSummary(row),
+    row.last_count?.by || '',
+    dateUS(row.last_count?.at),
     yesNo(row.ok_pictures),
     yesNo(row.ok_measure),
     yesNo(row.ok_website),
@@ -494,6 +507,7 @@ export default function OnlineListingsTab({ session }) {
   const [assigning, setAssigning] = useState(null)
   const [view, setView] = useState('work')
   const [missing, setMissing] = useState('')
+  const missingKeys = missing ? missing.split(',') : []
   const [searchInput, setSearchInput] = useState('')
   const [department, setDepartment] = useState('')
   const [invoiceInput, setInvoiceInput] = useState('')
@@ -564,7 +578,7 @@ export default function OnlineListingsTab({ session }) {
       VIEWS.find(([key]) => key === view)?.[1],
       invoice && `Invoice ${invoice}`,
       deptName,
-      view === 'work' && missing && `${CHECKS.find(([key]) => key === missing)?.[1]} missing`,
+      view === 'work' && missing && `${missingKeys.map((key) => CHECKS.find(([check]) => check === key)?.[1]).join(' + ')} missing`,
       measured && (measured === 'yes' ? 'Measured' : 'Not measured'),
       search && `"${search}"`
     ].filter(Boolean)
@@ -744,7 +758,7 @@ export default function OnlineListingsTab({ session }) {
     ...activeChecks.map(([key, label, hint]) => ({
       id: key,
       label,
-      width: key === 'measure' ? 190 : 120,
+      width: key === 'measure' ? 190 : key === 'count' ? 150 : 120,
       render: (row) => (
         <>
           {Number(row[`ok_${key}`]) ? (
@@ -753,6 +767,13 @@ export default function OnlineListingsTab({ session }) {
             <span className="pc-badge warn" title={hint}>
               Missing
             </span>
+          )}
+          {key === 'count' && countSummary(row) && (
+            <small>
+              {countSummary(row)} · {dateUS(row.last_count.at)}
+              {row.last_count.by ? ` · ${row.last_count.by}` : ''}
+              {Number(row.ok_count) ? '' : ' (too old)'}
+            </small>
           )}
           {key === 'measure' && shippingSummary(row) && <small>{shippingSummary(row)}</small>}
           {key === 'expiry' && row.next_expiry && <small>{dateUS(row.next_expiry)}</small>}
@@ -797,7 +818,7 @@ export default function OnlineListingsTab({ session }) {
       <p className="pc-intro">
         A product is ready to sell online when it passes every check. The website is never changed; Markt POS quantity changes only when you count.
       </p>
-      <div className="pc-chips pc-status-row ol-screens">
+      <div className="ol-screens">
         {[...SCREENS, ...(listing?.canManage ? [['website', 'Website preview']] : [])].map(([key, label]) => (
           <button key={key} type="button" className={screen === key ? 'active' : ''} onClick={() => setScreen(key)}>
             {label}
@@ -822,7 +843,7 @@ export default function OnlineListingsTab({ session }) {
           {listing && !listing.websiteProducts && (
             <div className="inv-alert">The website has not been read yet — press “Refresh from website”.</div>
           )}
-          <div className="pc-chips pc-status-row">
+          <div className="ol-views">
             {VIEWS.map(([key, label]) => (
               <button
                 key={key}
@@ -834,12 +855,23 @@ export default function OnlineListingsTab({ session }) {
                   setPage(1)
                 }}
               >
-                {label} <span>{(totals[key] || 0).toLocaleString()}</span>
+                <span>{label}</span>
+                <b>{(totals[key] || 0).toLocaleString()}</b>
               </button>
             ))}
           </div>
+          <div className="ol-filters">
           {view === 'work' && (
-            <div className="pc-chips pc-status-row">
+            <div className="ol-missing">
+              <div className="ol-missing-head">
+                <strong>What is missing?</strong>
+                <small>
+                  {missingKeys.length > 1
+                    ? `${(listing?.total || 0).toLocaleString()} item(s) are missing all of the selected`
+                    : 'Pick one, or several to see items missing all of them'}
+                </small>
+              </div>
+              <div className="pc-chips">
               <button
                 type="button"
                 className={missing ? '' : 'active'}
@@ -848,24 +880,26 @@ export default function OnlineListingsTab({ session }) {
                   setPage(1)
                 }}
               >
-                Anything missing
+                Anything
               </button>
               {activeChecks.map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
-                  className={missing === key ? 'active' : ''}
+                  className={missingKeys.includes(key) ? 'active' : ''}
+                  aria-pressed={missingKeys.includes(key)}
                   onClick={() => {
-                    setMissing(key)
+                    setMissing((missingKeys.includes(key) ? missingKeys.filter((k) => k !== key) : [...missingKeys, key]).join(','))
                     setPage(1)
                   }}
                 >
-                  {label} missing <span>{(totals[key] || 0).toLocaleString()}</span>
+                  {label} <span>{(totals[key] || 0).toLocaleString()}</span>
                 </button>
               ))}
+              </div>
             </div>
           )}
-          <div className="pc-toolbar">
+          <div className="pc-toolbar ol-toolbar">
             <label className="drp-field">
               <span>Department</span>
               <select
@@ -909,6 +943,7 @@ export default function OnlineListingsTab({ session }) {
               <input type="search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="Name or barcode" />
             </label>
           </div>
+          </div>
           {error && <div className="inv-alert">{error}</div>}
           {pickedUpcs.length > 0 && (
             <div className="ol-pickbar">
@@ -944,11 +979,13 @@ export default function OnlineListingsTab({ session }) {
 
       {assigning &&
         createPortal(
-          <div className="cm-backdrop" onClick={() => setAssigning(null)}>
-            <form className="cm-modal pc-keep-modal" role="dialog" aria-label="Assign to staff" onClick={(event) => event.stopPropagation()} onSubmit={submitAssign}>
-              <strong>
-                Assign {pickedUpcs.length} item{pickedUpcs.length === 1 ? '' : 's'}
-              </strong>
+          <div className="cm-modal-overlay" onClick={() => setAssigning(null)}>
+            <form className="cm-modal-box pc-keep-modal" role="dialog" aria-label="Assign to staff" onClick={(event) => event.stopPropagation()} onSubmit={submitAssign}>
+              <div className="cm-modal-header">
+                <strong>Assign {pickedUpcs.length} item{pickedUpcs.length === 1 ? '' : 's'}</strong>
+                <button type="button" className="cm-modal-close" aria-label="Close" onClick={() => setAssigning(null)}>×</button>
+              </div>
+              <div className="cm-modal-body ol-box-body">
               {JOB_KINDS.map(([kind, label]) => (
                 <label key={kind} className="ol-rule">
                   <input
@@ -975,11 +1012,12 @@ export default function OnlineListingsTab({ session }) {
                   ))}
                 </select>
               </label>
-              <div className="cm-actions">
-                <button type="button" className="cm-btn-cancel" onClick={() => setAssigning(null)}>
+              </div>
+              <div className="cm-modal-footer">
+                <button type="button" className="settings-secondary-btn" onClick={() => setAssigning(null)}>
                   Cancel
                 </button>
-                <button type="submit" className="cm-btn-confirm" disabled={!assigning.employeeId || !assigning.kinds.length}>
+                <button type="submit" className="settings-primary-btn" disabled={!assigning.employeeId || !assigning.kinds.length}>
                   Assign
                 </button>
               </div>
@@ -990,9 +1028,9 @@ export default function OnlineListingsTab({ session }) {
 
       {rules &&
         createPortal(
-          <div className="cm-backdrop" onClick={() => setRules(null)}>
+          <div className="cm-modal-overlay" onClick={() => setRules(null)}>
             <form
-              className="cm-modal pc-keep-modal"
+              className="cm-modal-box pc-keep-modal"
               role="dialog"
               aria-label="Online listing rules"
               onClick={(event) => event.stopPropagation()}
@@ -1004,7 +1042,11 @@ export default function OnlineListingsTab({ session }) {
                 }
               }}
             >
-              <strong>What must a product have?</strong>
+              <div className="cm-modal-header">
+                <strong>What must a product have?</strong>
+                <button type="button" className="cm-modal-close" aria-label="Close" onClick={() => setRules(null)}>×</button>
+              </div>
+              <div className="cm-modal-body ol-box-body">
               {RULES.map(([key, label]) => (
                 <label key={key} className="ol-rule">
                   <input type="checkbox" checked={!!rules[key]} onChange={(event) => setRules({ ...rules, [key]: event.target.checked })} /> {label}
@@ -1026,11 +1068,12 @@ export default function OnlineListingsTab({ session }) {
                 <span>Pictures needed</span>
                 <input type="number" min="1" max="10" value={rules.minPictures} onChange={(event) => setRules({ ...rules, minPictures: event.target.value })} />
               </label>
-              <div className="cm-actions">
-                <button type="button" className="cm-btn-cancel" onClick={() => setRules(null)}>
+              </div>
+              <div className="cm-modal-footer">
+                <button type="button" className="settings-secondary-btn" onClick={() => setRules(null)}>
                   Cancel
                 </button>
-                <button type="submit" className="cm-btn-confirm">
+                <button type="submit" className="settings-primary-btn">
                   Save
                 </button>
               </div>
@@ -1041,9 +1084,13 @@ export default function OnlineListingsTab({ session }) {
 
       {counting &&
         createPortal(
-          <div className="cm-backdrop" onClick={() => !counting.busy && setCounting(null)}>
-            <form className="cm-modal pc-keep-modal" role="dialog" aria-label="Count" onClick={(event) => event.stopPropagation()} onSubmit={saveCount}>
-              <strong>{counting.mode === 'confirm' ? 'Confirm count' : 'Count now'}</strong>
+          <div className="cm-modal-overlay" onClick={() => !counting.busy && setCounting(null)}>
+            <form className="cm-modal-box pc-keep-modal" role="dialog" aria-label="Count" onClick={(event) => event.stopPropagation()} onSubmit={saveCount}>
+              <div className="cm-modal-header">
+                <strong>{counting.mode === 'confirm' ? 'Confirm count' : 'Count now'}</strong>
+                <button type="button" className="cm-modal-close" aria-label="Close" disabled={counting.busy} onClick={() => setCounting(null)}>×</button>
+              </div>
+              <div className="cm-modal-body ol-box-body">
               <p>{counting.row.description}</p>
               {counting.qoh === undefined ? (
                 <p>{counting.err || 'Reading Markt POS…'}</p>
@@ -1082,13 +1129,14 @@ export default function OnlineListingsTab({ session }) {
                   {counting.err && <div className="inv-alert">{counting.err}</div>}
                 </>
               )}
-              <div className="cm-actions">
-                <button type="button" className="cm-btn-cancel" disabled={counting.busy} onClick={() => setCounting(null)}>
+              </div>
+              <div className="cm-modal-footer">
+                <button type="button" className="settings-secondary-btn" disabled={counting.busy} onClick={() => setCounting(null)}>
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="cm-btn-confirm"
+                  className="settings-primary-btn"
                   disabled={counting.busy || counting.qoh === undefined || (counting.mode === 'count' && counting.qty === '')}
                 >
                   {counting.busy
@@ -1107,9 +1155,13 @@ export default function OnlineListingsTab({ session }) {
 
       {measuring &&
         createPortal(
-          <div className="cm-backdrop" onClick={() => setMeasuring(null)}>
-            <div className="cm-modal ol-measure" role="dialog" aria-label="Measure" onClick={(event) => event.stopPropagation()}>
-              <strong>{measuring.description}</strong>
+          <div className="cm-modal-overlay" onClick={() => setMeasuring(null)}>
+            <div className="cm-modal-box ol-measure" role="dialog" aria-label="Measure" onClick={(event) => event.stopPropagation()}>
+              <div className="cm-modal-header">
+                <strong>{measuring.description}</strong>
+                <button type="button" className="cm-modal-close" aria-label="Close" onClick={() => setMeasuring(null)}>×</button>
+              </div>
+              <div className="cm-modal-body ol-box-body">
               <MeasureForm
                 token={token}
                 productId={measuring.id}
@@ -1125,6 +1177,7 @@ export default function OnlineListingsTab({ session }) {
                 }}
                 onCancel={() => setMeasuring(null)}
               />
+              </div>
             </div>
           </div>,
           document.body
