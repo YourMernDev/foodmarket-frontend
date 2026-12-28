@@ -737,6 +737,8 @@ function WastageRecordView({ config, session, access, recordType }) {
 
   useEffect(() => { loadEntries() }, [loadEntries])
 
+  const unreadablePhoto = files => `Could not read ${files.map(f => f.name).join(', ')}. Use a JPG or PNG photo (iPhone: Settings → Camera → Formats → Most Compatible).`
+
   function compressImageFile(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -765,10 +767,11 @@ function WastageRecordView({ config, session, access, recordType }) {
   function handlePhotoChange(e) {
     const file = e.target.files?.[0]
     if (!file) return
+    setFormError('')
     compressImageFile(file).then(compressed => {
       setImageData(compressed)
       setImagePreview(compressed)
-    })
+    }).catch(() => setFormError(unreadablePhoto([file])))
   }
 
   // Daily Return only — supports attaching multiple photos per item (e.g.
@@ -780,8 +783,12 @@ function WastageRecordView({ config, session, access, recordType }) {
     if (!files.length) return
     const room = MAX_DAILY_RETURN_PHOTOS - dailyReturnImages.length
     const toAdd = files.slice(0, Math.max(0, room))
-    const compressed = await Promise.all(toAdd.map(compressImageFile))
-    setDailyReturnImages(current => [...current, ...compressed])
+    setFormError('')
+    // One unreadable file must not lose the others.
+    const results = await Promise.allSettled(toAdd.map(compressImageFile))
+    setDailyReturnImages(current => [...current, ...results.filter(r => r.status === 'fulfilled').map(r => r.value)])
+    const failed = toAdd.filter((_, i) => results[i].status === 'rejected')
+    if (failed.length) setFormError(unreadablePhoto(failed))
     if (photoInputRef.current) photoInputRef.current.value = ''
   }
 
@@ -1168,7 +1175,7 @@ function WastageRecordView({ config, session, access, recordType }) {
                   <button type="button" className="wastage-photo-btn" disabled={dailyReturnImages.length >= MAX_DAILY_RETURN_PHOTOS} onClick={() => photoInputRef.current?.click()}>
                     📸 {dailyReturnImages.length ? 'Add Another Photo' : 'Take / Upload Photos'}
                   </button>
-                  <input ref={photoInputRef} type="file" accept="image/*" capture="environment" multiple style={{ display: 'none' }} onChange={handleDailyReturnPhotosChange} />
+                  <input ref={photoInputRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={handleDailyReturnPhotosChange} />
                   {dailyReturnImages.length > 0 && (
                     <div className="wastage-photo-grid">
                       {dailyReturnImages.map((src, i) => (
@@ -1188,7 +1195,7 @@ function WastageRecordView({ config, session, access, recordType }) {
                   <button type="button" className="wastage-photo-btn" onClick={() => photoInputRef.current?.click()}>
                     📸 {imagePreview ? 'Change Photo' : 'Take / Upload Photo'}
                   </button>
-                  <input ref={photoInputRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoChange} />
+                  <input ref={photoInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoChange} />
                   {imagePreview && (
                     <div className="wastage-photo-preview-wrap">
                       <img src={imagePreview} alt="Item" className="wastage-photo-preview" />

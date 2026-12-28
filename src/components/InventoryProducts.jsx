@@ -51,7 +51,6 @@ export default function InventoryProducts({ session, access, adminOverride = fal
   const [stockShelfOpen, setStockShelfOpen] = useState(false)
   const [invoiceInput, setInvoiceInput] = useState('')
   const [invoice, setInvoice] = useState('')
-  const [noPicture, setNoPicture] = useState(false)
   const [readingPictures, setReadingPictures] = useState(false)
   const [pricingSaving, setPricingSaving] = useState(false)
   const [pricingError, setPricingError] = useState('')
@@ -237,7 +236,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
 
   const load = useCallback(async () => {
     setLoading(true)
-    const res = await fetchInventoryProducts(token, { search: query, page, limit: PAGE_SIZE, department, vendor, portalOnly, multiVendor, invoice, noPicture })
+    const res = await fetchInventoryProducts(token, { search: query, page, limit: PAGE_SIZE, department, vendor, portalOnly, multiVendor, invoice })
     if (res.ok) {
       setRows(res.products || [])
       setTotal(res.total || 0)
@@ -247,7 +246,7 @@ export default function InventoryProducts({ session, access, adminOverride = fal
       setError(res.error || 'Could not load products')
     }
     setLoading(false)
-  }, [token, query, page, department, vendor, portalOnly, multiVendor, invoice, noPicture])
+  }, [token, query, page, department, vendor, portalOnly, multiVendor, invoice])
 
   useEffect(() => {
     const timer = setTimeout(() => { setInvoice(invoiceInput.trim()); setPage(1) }, 300)
@@ -541,9 +540,6 @@ export default function InventoryProducts({ session, access, adminOverride = fal
           {!limited && (
             <input className="inv-input" type="search" style={{ maxWidth: 170 }} value={invoiceInput} onChange={e => setInvoiceInput(e.target.value)} placeholder="Invoice #" aria-label="Find products by invoice number" />
           )}
-          <button type="button" className={`inv-btn ${noPicture ? 'primary' : ''}`} title="Products with no picture in the online shop" onClick={() => { setNoPicture(value => !value); setPage(1) }}>
-            🖼 No picture
-          </button>
           {canSync && (
             <button type="button" className="inv-btn" disabled={readingPictures} title="Copy product picture links from the online shop" onClick={refreshPictures}>
               {readingPictures ? 'Getting pictures…' : '↻ Refresh pictures'}

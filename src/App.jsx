@@ -324,6 +324,8 @@ const DEFAULT_CONFIG = {
       label: 'Customers',
       permissions: [
         { id: 'customers.viewSection', label: 'Show Customers in the menu: Markt POS customers with their phone, email, birthday, loyalty points, store account balance and what they bought' },
+        { id: 'customers.points', label: 'Change a customer’s loyalty points in Markt POS' },
+
         { id: 'customers.wallet', label: 'Wallet card: set up the Apple / Google Wallet loyalty card (certificates, design) and email customers their card' },
       ],
     },

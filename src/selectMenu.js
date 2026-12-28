@@ -10,8 +10,10 @@
 // - Header text: the select's aria-label, or its <label>; none if neither.
 // - Keyboard: Space / Enter / Alt+↓ open; ↑ ↓ Home End move; Enter picks; Esc / Tab close;
 //   typing jumps to an option. Styles: .osm-* at the end of index.css.
+// - Long lists (SEARCH_FROM options or more) get a search box at the top.
 
-let menu = null // { el, select, items, active }
+let menu = null // { el, select, items, active, search }
+const SEARCH_FROM = 10
 
 const isEligible = sel =>
   sel instanceof HTMLSelectElement && !sel.multiple && sel.size <= 1 && !sel.disabled && !sel.hasAttribute('data-native')
@@ -67,7 +69,7 @@ function setActive(i, scroll = true) {
 // Next enabled item from position `from` in direction `dir` (+1 / -1).
 function step(from, dir) {
   const { items } = menu
-  for (let i = from + dir; i >= 0 && i < items.length; i += dir) if (!items[i].disabled) return i
+  for (let i = from + dir; i >= 0 && i < items.length; i += dir) if (!items[i].disabled && !items[i].el.hidden) return i
   return from
 }
 
@@ -91,6 +93,19 @@ function position() {
   el.style.left = `${Math.max(8, Math.min(r.left, vw - w - 8))}px`
   el.style.top = `${openUp ? r.top - gap - h : r.bottom + gap}px`
   el.classList.toggle('osm-up', openUp)
+}
+
+// Shows only the options containing what was typed, and highlights the first one.
+function filter(query) {
+  if (!menu) return
+  const q = query.trim().toLowerCase()
+  menu.items.forEach(it => { it.el.hidden = !!q && !it.text.includes(q) })
+  menu.el.querySelectorAll('.osm-group').forEach(g => { g.hidden = !!q })
+  menu.el.querySelector('.osm-none').hidden = menu.items.some(it => !it.el.hidden)
+  const selected = menu.items.findIndex(it => it.index === menu.select.selectedIndex)
+  setActive(!q && selected >= 0 ? selected : step(-1, 1), false)
+  menu.el.scrollTop = 0
+  position()
 }
 
 let uid = 0
@@ -143,15 +158,32 @@ function open(select) {
     items.push({ el: o, index, disabled, text: text.textContent.trim().toLowerCase() })
   })
   if (!items.length) return
-  // Keep focus on the <select> while clicking inside the menu.
-  el.addEventListener('mousedown', e => e.preventDefault())
+  let search = null
+  if (items.length >= SEARCH_FROM) {
+    search = document.createElement('input')
+    search.className = 'osm-search'
+    search.type = 'text'
+    search.placeholder = 'Search…'
+    search.autocomplete = 'off'
+    search.setAttribute('aria-label', title ? `Search ${title}` : 'Search')
+    search.addEventListener('input', () => filter(search.value))
+    el.insertBefore(search, el.querySelector('.osm-opt, .osm-group'))
+    const none = document.createElement('div')
+    none.className = 'osm-none'
+    none.textContent = 'No matches'
+    none.hidden = true
+    el.appendChild(none)
+  }
+  // Keep focus on the <select> while clicking inside the menu (but let the search box take it).
+  el.addEventListener('mousedown', e => { if (e.target !== search) e.preventDefault() })
   document.body.appendChild(el)
   select.classList.add('osm-open')
   select.setAttribute('aria-expanded', 'true')
-  menu = { el, select, items, active: -1, typed: '', typedAt: 0 }
+  menu = { el, select, items, search, active: -1, typed: '', typedAt: 0 }
   position()
   const sel = items.findIndex(it => it.index === select.selectedIndex)
   setActive(sel >= 0 ? sel : step(-1, 1))
+  search?.focus({ preventScroll: true })
 }
 
 function onMouseDown(e) {
@@ -168,6 +200,20 @@ function onMouseDown(e) {
 function onKeyDown(e) {
   if (menu) {
     const { items } = menu
+    if (menu.search && e.target === menu.search) {
+      // Typing, Space, Home and End belong to the search box.
+      if (e.key === 'Tab') close()
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); setActive(step(menu.active, 1)) }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(step(menu.active, -1)) }
+      else if (e.key === 'Enter') {
+        e.preventDefault()
+        e.stopPropagation()
+        const it = items[menu.active]
+        if (it && !it.el.hidden) choose(it.index)
+      }
+      return
+    }
     switch (e.key) {
       case 'ArrowDown': e.preventDefault(); setActive(e.altKey ? menu.active : step(menu.active, 1)); return
       case 'ArrowUp': e.preventDefault(); if (e.altKey) { choose(items[menu.active]?.index ?? -1); return } setActive(step(menu.active, -1)); return

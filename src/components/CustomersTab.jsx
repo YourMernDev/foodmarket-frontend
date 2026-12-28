@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import { ReceiptDrawer, TenderList, fmtTime } from './ReceiptsTab.jsx'
-import { fetchCustomers, fetchCustomer, refreshCustomers, loadOlderCustomerHistory } from '../api.js'
+import { fetchCustomers, fetchCustomer, refreshCustomers, loadOlderCustomerHistory, addCustomer, setCustomerPoints, fetchSignupLink, fetchPointReceipts, awardCustomerPoints } from '../api.js'
 import WalletCardTab, { CustomerWalletCard } from './WalletCardTab.jsx'
 
-// Customers — read-only copy of Markt POS customers + what they bought, from the
-// portal's copy of POS receipts (staff-api/pos-customers.php). Receipts only carry the
-// customer's name, so purchases are matched by name; names shared by two customers
-// are flagged.
+// Customers — copy of Markt POS customers + what they bought, from the portal's copy
+// of POS receipts (/pos-customers). Staff can add a new customer; existing ones are never
+// changed. Receipts only carry the customer's name, so purchases are matched by name;
+// names shared by two customers are flagged.
 
 const money = v => `${v < 0 ? '-' : ''}$${Math.abs(Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const fmtPhone = p => (p && /^\d{10}$/.test(p) ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || '')
@@ -32,6 +32,106 @@ function daysAgo(s) {
   return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`
 }
 const SharedName = () => <span className="cus-shared" title="Another customer has the same name, so some receipts under this name may be theirs">shared name</span>
+
+function PointsField({ session, id, points, canEdit, toast, onSaved }) {
+  const [value, setValue] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function save(e) {
+    e.preventDefault()
+    setSaving(true)
+    setError('')
+    const res = await setCustomerPoints(session.token, id, { points: value, expected: points ?? 0 })
+    setSaving(false)
+    if (!res.ok) { setError(res.error); return }
+    setValue(null)
+    if (res.warning) toast?.error?.(res.warning)
+    else toast?.success?.('Points saved to Markt POS')
+    onSaved()
+  }
+  if (value === null) {
+    return (
+      <>
+        {points ?? <span className="rcp-muted">—</span>}
+        {canEdit && <button type="button" className="rcp-link cus-points-edit" onClick={() => setValue(String(points ?? 0))}>Change</button>}
+      </>
+    )
+  }
+  return (
+    <form className="cus-points" onSubmit={save}>
+      <input className="form-input" type="number" min="0" max="1000000" step="1" required autoFocus value={value} onChange={e => setValue(e.target.value)} aria-label="Loyalty points" />
+      <button type="submit" className="rcp-btn rcp-btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+      <button type="button" className="rcp-btn" disabled={saving} onClick={() => { setValue(null); setError('') }}>Cancel</button>
+      {error && <div className="rcp-alert" role="alert">⚠ {error}</div>}
+    </form>
+  )
+}
+
+function AwardPoints({ session, id, toast, onSaved }) {
+  const [receipts, setReceipts] = useState(null)
+  const [amount, setAmount] = useState('')
+  const [picked, setPicked] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function start() {
+    setBusy(true)
+    setError('')
+    const res = await fetchPointReceipts(session.token)
+    setBusy(false)
+    if (!res.ok) { setError(res.error); return }
+    if (res.warning) setError(res.warning)
+    setReceipts(res.receipts)
+  }
+  const close = () => { setReceipts(null); setPicked(null); setAmount(''); setError('') }
+  async function save(e) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    const res = await awardCustomerPoints(session.token, id, { receipt_id: picked.id })
+    setBusy(false)
+    if (!res.ok) { setError(res.error); return }
+    close()
+    if (res.warning) toast?.error?.(res.warning)
+    else toast?.success?.(`Points added. New total: ${res.points}`)
+    onSaved()
+  }
+  const wanted = amount.replace(/[$,\s]/g, '')
+  const shown = (receipts || []).filter(r => !wanted || r.total.toFixed(2).startsWith(wanted)).slice(0, 8)
+  return (
+    <section className="cus-section">
+      <h4>Points for an earlier purchase</h4>
+      {!receipts && <button type="button" className="rcp-btn" onClick={start} disabled={busy}>{busy ? 'Getting receipts…' : 'Add points for a purchase'}</button>}
+      {receipts && !picked && (
+        <div className="cus-award">
+          <input className="form-input" type="text" inputMode="decimal" autoFocus value={amount} onChange={e => setAmount(e.target.value)} placeholder="Type the total on their receipt, e.g. 24.50" aria-label="Receipt total" />
+          <div className="cus-receipts">
+            {shown.map(r => (
+              <button key={r.id} type="button" className="cus-receipt" onClick={() => setPicked(r)}>
+                <span className="cus-r-when">{fmtTime(r.receipt_at, true)}<small>{fmtDate(r.receipt_at)}</small></span>
+                <span className="cus-r-pay">{r.employee_name || ''}</span>
+                <span />
+                <b>{money(r.total)}</b>
+              </button>
+            ))}
+          </div>
+          {!shown.length && <div className="rcp-muted">No sale without a customer matches, from the last 7 days.</div>}
+          <button type="button" className="rcp-link" onClick={close}>Cancel</button>
+        </div>
+      )}
+      {picked && (
+        <form className="cus-award" onSubmit={save}>
+          <div>Receipt: <b>{money(picked.total)}</b> on {fmtTime(picked.receipt_at, true)}</div>
+          <div>Points earned: <b>{picked.points}</b> <span className="rcp-muted">(1 point for each whole dollar)</span></div>
+          <div className="cus-points">
+            <button type="submit" className="rcp-btn rcp-btn-primary" disabled={busy}>{busy ? 'Adding…' : `Add ${picked.points} points`}</button>
+            <button type="button" className="rcp-btn" onClick={() => setPicked(null)} disabled={busy}>Back</button>
+          </div>
+        </form>
+      )}
+      {error && <div className="rcp-alert" role="alert">⚠ {error}</div>}
+    </section>
+  )
+}
 
 function CustomerDrawer({ session, id, onClose, toast, onHistory }) {
   const [state, setState] = useState({ loading: true })
@@ -80,7 +180,7 @@ function CustomerDrawer({ session, id, onClose, toast, onHistory }) {
               <dl className="rcp-facts">
                 <div><dt>Phone</dt><dd>{c.phone ? <a href={`tel:${c.phone}`}>{fmtPhone(c.phone)}</a> : <span className="rcp-muted">—</span>}</dd></div>
                 <div><dt>Email</dt><dd>{c.email ? <a href={`mailto:${c.email}`}>{c.email}</a> : <span className="rcp-muted">—</span>}</dd></div>
-                <div><dt>Loyalty points</dt><dd>{c.loyalty_points ?? <span className="rcp-muted">—</span>}</dd></div>
+                <div><dt>Loyalty points</dt><dd><PointsField session={session} id={c.id} points={c.loyalty_points} canEdit={state.canEditPoints} toast={toast} onSaved={() => { setReload(r => r + 1); onHistory?.() }} /></dd></div>
                 <div><dt>Birthday</dt><dd>{c.birth_date ? fmtDate(c.birth_date, { month: 'long', day: 'numeric' }) : <span className="rcp-muted">—</span>}</dd></div>
                 {(c.instore_charge || c.balance) ? <div><dt>Store account</dt><dd>{money(c.balance || 0)}{c.balance_limit ? <span className="rcp-muted"> of {money(c.balance_limit)} limit</span> : ''}</dd></div> : null}
                 {c.discount ? <div><dt>Customer discount</dt><dd>{c.discount}%</dd></div> : null}
@@ -98,6 +198,8 @@ function CustomerDrawer({ session, id, onClose, toast, onHistory }) {
                 <button type="button" className="rcp-link" onClick={older} disabled={loadingOlder}>{loadingOlder ? 'Bringing over…' : 'Bring over older receipts'}</button>
               </div>
               {c.shared_name && <div className="rcp-alert">Another customer is also named “{c.name}”. Receipts only show the name, so some of these may be theirs.</div>}
+
+              {state.canEditPoints && <AwardPoints session={session} id={c.id} toast={toast} onSaved={() => { setReload(r => r + 1); onHistory?.() }} />}
 
               <CustomerWalletCard session={session} customerId={c.id} toast={toast} />
 
@@ -140,6 +242,71 @@ function CustomerDrawer({ session, id, onClose, toast, onHistory }) {
   )
 }
 
+const EMPTY_CUSTOMER = { first_name: '', last_name: '', phone: '', email: '', card_no: '', birth_date: '', points: '' }
+
+function AddCustomerDrawer({ session, canGivePoints, toast, onClose, onAdded, onOpen }) {
+  const [form, setForm] = useState(EMPTY_CUSTOMER)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [matches, setMatches] = useState(null)
+  const set = key => e => { setForm(f => ({ ...f, [key]: e.target.value })); setError(''); setMatches(null) }
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape' && !saving) onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose, saving])
+  async function save(allowDuplicate) {
+    setSaving(true)
+    setError('')
+    const res = await addCustomer(session.token, { ...form, allow_duplicate: allowDuplicate })
+    setSaving(false)
+    if (!res.ok) { setError(res.error); setMatches(res.matches || null); return }
+    if (res.warning) toast?.error?.(res.warning)
+    else toast?.success?.('Customer added to Markt POS')
+    onAdded(res.id)
+  }
+  const field = (key, label, props) => (
+    <label><span className="form-label">{label}</span><input className="form-input" value={form[key]} onChange={set(key)} disabled={saving} {...props} /></label>
+  )
+  return createPortal(
+    <div className="inv-drawer-overlay" onClick={e => { if (e.target === e.currentTarget && !saving) onClose() }}>
+      <div className="inv-drawer cus-drawer" role="dialog" aria-label="Add customer">
+        <div className="inv-drawer-header">
+          <div>
+            <h3 style={{ margin: 0 }}>Add customer</h3>
+            <div className="rcp-drawer-sub">Saved to Markt POS, so the register has them too.</div>
+          </div>
+          <button type="button" className="inv-drawer-close" onClick={onClose} disabled={saving} aria-label="Close">✕</button>
+        </div>
+        <form className="rcp-drawer-body cus-add" onSubmit={e => { e.preventDefault(); if (!saving && !matches) save(false) }}>
+          {field('first_name', 'First name', { required: true, maxLength: 100, autoFocus: true })}
+          {field('last_name', 'Last name', { required: true, maxLength: 100 })}
+          {field('phone', 'Phone (optional)', { type: 'tel', inputMode: 'tel', maxLength: 20 })}
+          {field('email', 'Email (optional)', { type: 'email', maxLength: 190 })}
+          {field('birth_date', 'Birthday (optional)', { type: 'date', min: '1900-01-01' })}
+          {field('card_no', 'Card number (optional)', { maxLength: 40, autoComplete: 'off', onKeyDown: e => { if (e.key === 'Enter') e.preventDefault() } })}
+          {canGivePoints && field('points', 'Starting points (optional)', { type: 'number', min: 0, max: 1000000, step: 1 })}
+          {error && <div className="rcp-alert" role="alert">⚠ {error}</div>}
+          {matches && (
+            <>
+              <div className="cus-receipts">
+                {matches.map(m => (
+                  <button key={m.id} type="button" className="rcp-btn" onClick={() => onOpen(m.id)}>
+                    Open {m.name}{m.phone ? ` · ${fmtPhone(m.phone)}` : ''}{m.email ? ` · ${m.email}` : ''}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="rcp-btn" onClick={() => save(true)} disabled={saving}>{saving ? 'Adding…' : 'Different person — add anyway'}</button>
+            </>
+          )}
+          {!matches && <button type="submit" className="rcp-btn rcp-btn-primary" disabled={saving}>{saving ? 'Adding…' : 'Add to Markt POS'}</button>}
+        </form>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
 export default function CustomersTab({ session, toast }) {
   const [view, setView] = useState(() => { try { return sessionStorage.getItem('orv_view_customers') || 'list' } catch { return 'list' } })
   const pickView = v => { setView(v); try { sessionStorage.setItem('orv_view_customers', v) } catch { /* ignore */ } }
@@ -172,6 +339,7 @@ function CustomerList({ session, toast, tabs }) {
   const [error, setError] = useState('')
   const [openId, setOpenId] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [adding, setAdding] = useState(false)
   const reqId = useRef(0)
 
   useEffect(() => { const t = setTimeout(() => setQ(search.trim()), 300); return () => clearTimeout(t) }, [search])
@@ -187,6 +355,13 @@ function CustomerList({ session, toast, tabs }) {
     setItems(prev => (offset ? [...prev, ...res.items] : res.items))
   }, [session.token, q, filter, sort])
   useEffect(() => { load(0) }, [load])
+
+  async function copySignupLink() {
+    const res = await fetchSignupLink(session.token)
+    if (!res.ok) { toast?.error?.(res.error); return }
+    if (!res.ready) { toast?.error?.('Set up email (Settings → Email / SMTP) first — sign-up needs it'); return }
+    try { await navigator.clipboard.writeText(res.url); toast?.success?.('Sign-up link copied') } catch { window.prompt('Sign-up link', res.url) }
+  }
 
   async function doRefresh() {
     setRefreshing(true)
@@ -222,11 +397,13 @@ function CustomerList({ session, toast, tabs }) {
       <div className="exp-head">
         <div className="exp-head-text">
           <h2>Customers</h2>
-          <p>Loyalty and store-account customers from Markt POS, with what they bought. Read only — nothing here changes the POS.</p>
+          <p>Loyalty and store-account customers from Markt POS, with what they bought. You can add a new customer; existing ones are not changed here.</p>
         </div>
         <div className="rcp-sync">
           {data?.lastSync && <span className="rcp-muted rcp-small">Updated from Markt POS {ago(data.lastSync)}</span>}
           <button type="button" className="rcp-btn" onClick={doRefresh} disabled={refreshing}>{refreshing ? 'Checking…' : '↻ Check POS now'}</button>
+          <button type="button" className="rcp-btn" onClick={copySignupLink}>Copy sign-up link</button>
+          <button type="button" className="rcp-btn rcp-btn-primary" onClick={() => setAdding(true)}>+ Add customer</button>
         </div>
       </div>
       {tabs}
@@ -277,6 +454,8 @@ function CustomerList({ session, toast, tabs }) {
         </div>
       )}
 
+      {adding && <AddCustomerDrawer session={session} canGivePoints={data?.canEditPoints} toast={toast} onClose={() => setAdding(false)}
+        onOpen={id => { setAdding(false); setOpenId(id) }} onAdded={id => { setAdding(false); setOpenId(id); load(0) }} />}
       {openId && <CustomerDrawer session={session} id={openId} toast={toast} onClose={() => setOpenId(null)} onHistory={() => load(0)} />}
     </div>
   )

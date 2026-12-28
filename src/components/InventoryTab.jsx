@@ -20,7 +20,7 @@ import CaseLinks from './CaseLinks.jsx'
 import InventoryCount from './InventoryCount.jsx'
 import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUploadDialog.jsx'
 import { prepareDocumentFile, DOCUMENT_UPLOAD_HINT } from '../documentUpload.js'
-import { saveCreditMemo, fetchReceivingInvoice, fetchInventoryVendors, fetchInventoryDepartments, fetchInventoryProducts, createInventoryProduct, saveReceivingInvoice, fetchReceivingDrafts, fetchReceivingDraft, saveReceivingDraft, deleteReceivingDraft, transferReceivingDraft, uploadReceivingFile, extractReceivingInvoice, matchReceivingLines, fetchProductVendors, API_BASE } from '../api.js'
+import { saveCreditMemo, fetchReceivingInvoice, fetchInventoryVendors, fetchInventoryDepartments, fetchInventoryProducts, createInventoryProduct, saveReceivingInvoice, fetchReceivingDrafts, claimReceivingDraft, heartbeatReceivingDraft, releaseReceivingDraft, saveReceivingDraft, deleteReceivingDraft, transferReceivingDraft, uploadReceivingFile, extractReceivingInvoice, matchReceivingLines, fetchProductVendors, API_BASE } from '../api.js'
 import { useRegisterGlobalSave } from '../globalSave.js'
 import { usePersistedView } from '../persistedView.js'
 import { dueFromTerms } from '../paymentTerms.js'
@@ -1108,6 +1108,24 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
   // Draft safety net: the invoice being typed is kept in this browser as you go, so a
   // refresh, a dropped page or a stray 404 never costs the work. Cleared once saved.
   const DRAFT_KEY = 'orv_receive_invoice_draft'
+  // This browser tab's id: the server lets one screen at a time write a draft.
+  const [editorId] = useState(() => {
+    let id = sessionStorage.getItem('orv_draft_editor')
+    if (!id) { id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; sessionStorage.setItem('orv_draft_editor', id) }
+    return id
+  })
+  const [blocked, setBlocked] = useState(null)   // { id, by } taken over, or { id, gone: true }
+  const blockedRef = useRef(false)
+  const checkingRef = useRef(false)              // no autosave until a restored draft is checked
+  const [takeAsk, setTakeAsk] = useState(null)   // { id, by } someone else has it open
+  function refused(res, id) {
+    if (!res.gone && !res.locked) return false
+    blockedRef.current = true
+    epochRef.current++
+    setAutoState('')
+    setBlocked({ id, by: res.by, gone: !!res.gone })
+    return true
+  }
   const [draftRestored, setDraftRestored] = useState(null) // { savedAt, lines }
   const draftReady = useRef(false)
   const idRef = useRef(null)        // server draft id being continued
@@ -1117,6 +1135,8 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
   const pendingRef = useRef(false)
   const epochRef = useRef(0)        // bumps when the invoice is finally saved / discarded
   const [autoState, setAutoState] = useState('')   // '', 'saving', 'saved', 'error'
+  const [serverDraftId, setServerDraftId] = useState(null)
+  const [draftNote, setDraftNote] = useState('')   // what is still open on this invoice
   useEffect(() => {
     try {
       const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')
@@ -1128,6 +1148,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
         if (d.serverDraftId) { idRef.current = d.serverDraftId; setServerDraftId(d.serverDraftId) }
         if (d.draftNote) { noteRef.current = d.draftNote; setDraftNote(d.draftNote) }
         setDraftRestored({ savedAt: d.savedAt, lines: (d.lines || []).length })
+        if (d.serverDraftId) checkRestored(d.serverDraftId)
       }
     } catch { /* ignore a bad draft */ }
     draftReady.current = true
@@ -1142,13 +1163,18 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
       } catch { /* storage full or blocked */ }
     }, 400)
     return () => clearTimeout(t)
-  }, [header, lines, fees, awaitingDelivery])
+  }, [header, lines, fees, awaitingDelivery, serverDraftId, draftNote])
+  // Leaving the screen inside the 400 ms wait above must not lose the last edit (e.g. a fee).
+  useEffect(() => () => {
+    const d = latestRef.current
+    if (idRef.current && !blockedRef.current) releaseReceivingDraft(session?.token, idRef.current, editorId)
+    if (!draftReady.current || blockedRef.current || !d || !(d.lines.length || d.header.invoiceNumber || d.header.vendorId)) return
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ header: d.header, lines: d.lines, fees: d.fees, awaitingDelivery: d.awaitingDelivery, serverDraftId: idRef.current, draftNote: noteRef.current, savedAt: Date.now() })) } catch { /* storage full or blocked */ }
+  }, [])
   // Server drafts ("Save as draft"): shared, open from any device.
-  const [serverDraftId, setServerDraftId] = useState(null)
   const [drafts, setDrafts] = useState(null)       // null = list closed
   const [draftBusy, setDraftBusy] = useState(false)
   const [draftCount, setDraftCount] = useState(0)
-  const [draftNote, setDraftNote] = useState('')   // what is still open on this invoice
   const [transferFor, setTransferFor] = useState(null) // { id, to, note }
   const [onlyMine, setOnlyMine] = useState(false)
   const myName = session?.employee?.displayName || ''
@@ -1169,6 +1195,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
 
   // Every change is kept as a draft on the server (no invoice exists until Review & Save).
   const pushDraft = useCallback(async () => {
+    if (blockedRef.current || checkingRef.current) return
     if (savingRef.current) { pendingRef.current = true; return }
     savingRef.current = true
     setAutoState('saving')
@@ -1176,7 +1203,9 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
       do {
         pendingRef.current = false
         const epoch = epochRef.current
-        const res = await saveReceivingDraft(session?.token, { id: idRef.current, payload: latestRef.current, note: noteRef.current })
+        const sentId = idRef.current
+        const res = await saveReceivingDraft(session?.token, { id: sentId, payload: latestRef.current, note: noteRef.current, editor: editorId })
+        if (!res.ok && refused(res, sentId)) break
         if (epochRef.current !== epoch) {            // invoice was saved or discarded meanwhile
           if (res.ok) deleteReceivingDraft(session?.token, res.id)
           pendingRef.current = false
@@ -1196,31 +1225,97 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
   }, [header, lines, fees, awaitingDelivery, draftNote, canReceive, pushDraft])
 
   async function saveAsDraft() {
-    if (draftBusy) return
+    if (draftBusy || blockedRef.current) return
     setDraftBusy(true)
-    const res = await saveReceivingDraft(session?.token, { id: serverDraftId, payload: { header, lines, fees, awaitingDelivery, dueAuto }, note: draftNote })
+    // Wait for an autosave in flight, so both never create their own draft.
+    while (savingRef.current) await new Promise(resolve => setTimeout(resolve, 100))
+    savingRef.current = true
+    const sentId = idRef.current
+    const res = await saveReceivingDraft(session?.token, { id: sentId, payload: latestRef.current, note: noteRef.current, editor: editorId })
+    savingRef.current = false
     setDraftBusy(false)
+    if (!res.ok && refused(res, sentId)) return
     if (!res.ok) { save(data, 'Draft not saved: ' + res.error); return }
     idRef.current = res.id
     setServerDraftId(res.id)
     save(data, 'Draft saved. Find it under Drafts to finish it later, on any device. Attached files are not kept.')
     refreshDraftCount()
   }
-  async function openDraft(id) {
-    const res = await fetchReceivingDraft(session?.token, id)
+  // "New invoice": whatever is on screen is kept under Drafts, then the form is emptied.
+  async function startNewInvoice() {
+    if (draftBusy) return
+    const hasWork = lines.length || fees.length || header.invoiceNumber.trim() || header.vendorId || draftNote.trim()
+    if (attachedFiles.length && !window.confirm('Attached files are not kept in drafts. Start a new invoice and drop them?')) return
+    let kept = false
+    if (hasWork && !blockedRef.current) {
+      setDraftBusy(true)
+      // Wait for an autosave in flight, so both never create their own draft.
+      while (savingRef.current) await new Promise(resolve => setTimeout(resolve, 100))
+      savingRef.current = true
+      const sentId = idRef.current
+      const res = await saveReceivingDraft(session?.token, { id: sentId, payload: latestRef.current, note: noteRef.current, editor: editorId })
+      savingRef.current = false
+      pendingRef.current = false
+      setDraftBusy(false)
+      if (!res.ok && refused(res, sentId)) return
+      if (!res.ok) { save(data, 'New invoice not started, this one could not be saved: ' + res.error); return }
+      releaseReceivingDraft(session?.token, res.id, editorId)
+      kept = true
+    }
+    discardDraft()
+    setDueAuto(false)
+    setAttachedFiles([])
+    setExtractMessage(null)
+    setDrafts(null)
+    if (kept) { save(data, 'The last invoice is saved under Drafts.'); refreshDraftCount() }
+  }
+  async function openDraft(id, takeover = false) {
+    const res = await claimReceivingDraft(session?.token, id, { editor: editorId, takeover })
+    if (res.locked) { setTakeAsk({ id, by: res.by }); return }
     if (!res.ok) { save(data, res.error); refreshDraftCount().then(l => l && setDrafts(l)); return }
-    const p = res.draft.payload || {}
+    if (idRef.current && idRef.current !== id && !blockedRef.current) releaseReceivingDraft(session?.token, idRef.current, editorId)
+    applyDraft(res.draft)
+  }
+  // Put a draft from the server on the screen.
+  function applyDraft(draft) {
+    blockedRef.current = false
+    setBlocked(null)
+    const p = draft.payload || {}
     if (p.header) setHeader(p.header)
     setLines(Array.isArray(p.lines) ? p.lines : [])
     setFees(Array.isArray(p.fees) ? p.fees : [])
     setAwaitingDelivery(!!p.awaitingDelivery)
     setDueAuto(!!p.dueAuto)
-    idRef.current = res.draft.id
-    setServerDraftId(res.draft.id)
-    setDraftNote(res.draft.note || '')
+    idRef.current = draft.id
+    setServerDraftId(draft.id)
+    setDraftNote(draft.note || '')
     setDraftRestored(null)
     setDrafts(null)
   }
+  // The invoice kept in this browser belongs to a shared draft: is it still ours?
+  async function checkRestored(id) {
+    checkingRef.current = true
+    const res = await heartbeatReceivingDraft(session?.token, id, editorId)
+    if (res.locked) {
+      // Another screen had it last. If it is idle, open the latest version instead of our old copy.
+      const claim = await claimReceivingDraft(session?.token, id, { editor: editorId })
+      if (claim.ok) applyDraft(claim.draft)
+      else refused(claim, id)
+    } else if (!res.ok) refused(res, id)
+    checkingRef.current = false
+  }
+  useEffect(() => {
+    if (!serverDraftId || blocked) return
+    const beat = async () => {
+      const id = serverDraftId
+      const res = await heartbeatReceivingDraft(session?.token, id, editorId)
+      // Ignore the answer if this screen moved on meanwhile (saved, or opened another draft).
+      if (!res.ok && idRef.current === id) refused(res, id)
+    }
+    const timer = setInterval(beat, 15000)
+    document.addEventListener('visibilitychange', beat)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', beat) }
+  }, [serverDraftId, blocked, editorId, session?.token]) // eslint-disable-line react-hooks/exhaustive-deps
   async function doTransfer() {
     const t = transferFor
     if (!t?.to) { save(data, 'Pick who to hand it to'); return }
@@ -1233,14 +1328,18 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
     if (list) setDrafts(list)
   }
   async function removeDraft(id) {
-    if (!window.confirm('Discard this draft? It cannot be brought back.')) return
+    const other = id !== serverDraftId && (drafts || []).find(d => d.id === id)?.editingBy
+    if (!window.confirm(`${other ? `${other} is working on this draft right now.\n\n` : ''}Discard this draft? It cannot be brought back.`)) return
     const res = await deleteReceivingDraft(session?.token, id)
     if (!res.ok) { save(data, res.error); return }
     if (serverDraftId === id) { epochRef.current++; idRef.current = null; setServerDraftId(null) }
     const list = await refreshDraftCount()
     if (list) setDrafts(list)
   }
+  // Empty the screen without touching the shared draft.
   function discardDraft() {
+    blockedRef.current = false
+    setBlocked(null)
     try { localStorage.removeItem(DRAFT_KEY) } catch {}
     epochRef.current++; idRef.current = null; noteRef.current = ''
     setServerDraftId(null)
@@ -1635,6 +1734,11 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
     if (!canReceive || saving) return
     if (!header.vendorId || !header.invoiceNumber.trim() || !lines.length) return
     setSaving(true)
+    // Don't create an invoice from a draft someone else has taken over or already finished.
+    if (idRef.current) {
+      const still = await heartbeatReceivingDraft(session?.token, idRef.current, editorId)
+      if (!still.ok && refused(still, idRef.current)) { setSaving(false); return }
+    }
     const payload = {
       vendor_pos_id: header.vendorId,
       vendor_name: header.vendorName,
@@ -1724,6 +1828,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
   const totalMismatch = header.invoiceTotalEntered.trim() !== '' && Math.abs(total - enteredTotal) > 0.01
   const vendorName = header.vendorName || ''
   const expiryOver = lines.some(lineExpiryOver)
+  const badCases = lines.map((line, i) => (tooManyCases(line) ? i + 1 : null)).filter(Boolean)
   const lowMarginLines = lines.filter(line => {
     const retail = Number(line.retailPrice || 0)
     if (!(retail > 0)) return false
@@ -1754,6 +1859,29 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
           onConfirm={() => { doAddLine(dupConfirm.product, dupConfirm.overrides); setDupConfirm(null) }}
           onCancel={() => setDupConfirm(null)}
         />
+      )}
+
+      {takeAsk && (
+        <ConfirmModal
+          message={`${takeAsk.by} is working on this invoice right now.\n\nTake over? Their screen will stop saving.`}
+          confirmLabel="Take over"
+          onConfirm={() => { const { id } = takeAsk; setTakeAsk(null); openDraft(id, true) }}
+          onCancel={() => setTakeAsk(null)}
+        />
+      )}
+      {blocked && !takeAsk && (
+        <div className="cm-backdrop">
+          <div className="cm-modal" role="alertdialog" aria-label="Draft no longer yours">
+            <div className="cm-icon">⚠️</div>
+            <p className="cm-message">{blocked.gone
+              ? 'This invoice draft was finished or discarded on another screen, so it cannot be saved from here.'
+              : `${blocked.by} is now working on this invoice. Your screen has stopped saving.`}</p>
+            <div className="cm-actions">
+              <button type="button" className="cm-btn-cancel" onClick={() => { discardDraft(); refreshDraftCount() }}>Close it here</button>
+              {!blocked.gone && <button type="button" className="cm-btn-confirm" onClick={() => openDraft(blocked.id, true)}>Take it back</button>}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Duplicate invoice confirm */}
@@ -1842,8 +1970,9 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
       {posEntryId && <PosEntrySheet token={session?.token} invoiceId={posEntryId} onClose={() => setPosEntryId(null)} />}
       <div className="inv-panel-head" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0 }}>Receive Invoice</h3>
+        {canReceive && <SmallButton tone="primary" disabled={draftBusy} onClick={startNewInvoice}>+ Receive a new invoice</SmallButton>}
         <SmallButton onClick={toggleDraftList}>Drafts{draftCount ? ` (${draftCount})` : ''}</SmallButton>
-        {serverDraftId && <span className="muted" style={{ fontSize: 13 }}>Draft — {autoState === 'saving' ? 'saving…' : autoState === 'error' ? '⚠ not saved, check connection' : 'saved automatically'}. Not an invoice until you Review & Save.</span>}
+        {serverDraftId && <span style={{ fontSize: 13, color: '#fff', opacity: 0.85 }}>Draft — {autoState === 'saving' ? 'saving…' : autoState === 'error' ? '⚠ not saved, check connection' : 'saved automatically'}. Not an invoice until you Review & Save.</span>}
       </div>
       {drafts && (
         <div style={{ margin: '8px 0', padding: 12, border: '1px solid var(--border, #d0d5dd)', borderRadius: 10 }}>
@@ -1853,6 +1982,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
               <div style={{ flex: '1 1 220px' }}>
                 <strong>{d.vendorName || 'No vendor yet'}</strong>{d.invoiceNumber ? ` · Invoice ${d.invoiceNumber}` : ''}
                 <div style={{ fontSize: 13 }}>Assigned to: <strong>{d.assignedTo || 'nobody yet'}</strong></div>
+                {d.editingBy && d.id !== serverDraftId && <div style={{ fontSize: 13, color: '#b45309', fontWeight: 600 }}>🔒 {d.editingBy} is working on this now</div>}
                 {d.note && <div style={{ fontSize: 13, color: '#8a5a00' }}>Still open: {d.note}</div>}
                 <div className="muted" style={{ fontSize: 12 }}>{d.lineCount} item{d.lineCount === 1 ? '' : 's'} · saved {new Date(String(d.updatedAt).replace(' ', 'T')).toLocaleString()} by {d.updatedBy || d.createdBy || '—'}</div>
               </div>
@@ -2143,7 +2273,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
             </tr>
           </thead>
           <tbody>
-            {lines.map(line => {
+            {lines.map((line, index) => {
               const calc = calcLine(line)
               // Projected QOH is a live, view-only preview (Current POS QOH + Cases×CaseCount, less
               // any damage) — recalculates automatically as Cases/Case Count/Damage change, and is
@@ -2165,6 +2295,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
                 <Fragment key={line.id}>
                 <tr className={`${rowClass} ri-line${extrasOpen ? ' ri-line-open' : ''}`}>
                   <td className="ri-item-cell">
+                    <div className="ri-numbered"><span className="ri-line-no">{index + 1}</span><div>
                     {isFreeform ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 200 }}>
                         <small style={{ textTransform: 'uppercase', letterSpacing: 0.3, opacity: 0.55, fontSize: 10 }}>This Invoice</small>
@@ -2258,9 +2389,11 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
                         </span>
                       </>
                     )}
+                    </div></div>
                   </td>
-                  <td data-label="Cases"><input className="ri-num-s" type="number" aria-label="Cases" value={line.casesReceived} onChange={e => updateLine(line.id, { casesReceived: e.target.value })} /></td>
-                  <td data-label="Free"><input className="ri-num-s" type="number" min="0" value={line.freeCases ?? ''} placeholder="0" onChange={e => updateLine(line.id, { freeCases: e.target.value })} aria-label="Free cases" /></td>
+                  <td data-label="Cases"><input className="ri-num-s" type="number" aria-label="Cases" value={line.casesReceived} onKeyDown={blockExponent} style={Math.abs(Number(line.casesReceived)) > MAX_LINE_CASES ? BAD_QTY_STYLE : undefined} onChange={e => updateLine(line.id, { casesReceived: e.target.value })} />
+                    {tooManyCases(line) && <small role="alert" style={{ color: 'var(--danger)', display: 'block', maxWidth: 140 }}>Too many cases. Was a barcode scanned into this box?</small>}</td>
+                  <td data-label="Free"><input className="ri-num-s" type="number" min="0" value={line.freeCases ?? ''} placeholder="0" onKeyDown={blockExponent} style={Math.abs(Number(line.freeCases)) > MAX_LINE_CASES ? BAD_QTY_STYLE : undefined} onChange={e => updateLine(line.id, { freeCases: e.target.value })} aria-label="Free cases" /></td>
                   <td data-label="Case cost"><input className="ri-num-l" type="number" step="0.01" aria-label="Case cost" value={line.caseCost} onChange={e => updateLine(line.id, { caseCost: e.target.value })} />
                     {suggestedCaseCost != null && (
                       <div className="ri-free-price-check" role="alert">
@@ -2300,13 +2433,14 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
                       <div className="ri-extras">
                         <label className="ri-extra">
                           <span>Issue</span>
-                          <select value={line.issueType || 'Damage'} onChange={e => updateLine(line.id, { issueType: e.target.value })}>
+                          <select value={lineIssue(line)} onChange={e => updateLine(line.id, e.target.value ? { issueType: e.target.value } : { issueType: '', damageUnits: 0 })}>
+                            <option value="">No issue</option>
                             {LINE_ISSUE_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                           </select>
                         </label>
                         <label className="ri-extra">
                           <span>Units</span>
-                          <input type="number" min="0" value={line.damageUnits} onChange={e => updateLine(line.id, { damageUnits: e.target.value })} />
+                          <input type="number" min="0" disabled={!lineIssue(line)} title={lineIssue(line) ? undefined : 'Pick an issue first'} value={line.damageUnits} onChange={e => updateLine(line.id, { damageUnits: e.target.value })} />
                         </label>
                         <div className="ri-extra">
                           <span>Expiration date</span>
@@ -2368,6 +2502,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
             </span>
           )}
           {lowMarginLines > 0 && <span className="inv-total-label ri-low-count">⚠ {lowMarginLines} under {LOW_MARGIN_THRESHOLD}% margin</span>}
+          {badCases.length > 0 && <span className="inv-total-label" style={{ color: 'var(--danger)' }}>Check Cases on line {badCases.join(', ')} to save.</span>}
           {expiryOver && <span className="inv-total-label" style={{ color: 'var(--danger)' }}>A line has more units with a date than it received. Fix the Expires column to save.</span>}
         </div>
         <input className="ri-open-note" aria-label="Still open on this invoice" placeholder="Still open on this invoice (items not found, new items…)" value={draftNote} onChange={e => setDraftNote(e.target.value)} maxLength={500} />
@@ -2376,7 +2511,7 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
         </SmallButton>
         <SmallButton
           tone="primary"
-          disabled={!canReceive || !lines.length || !header.invoiceNumber.trim() || expiryOver}
+          disabled={!canReceive || !lines.length || !header.invoiceNumber.trim() || expiryOver || badCases.length > 0}
           onClick={() => setSaveConfirm(true)}
         >
           Review & Save
@@ -2385,6 +2520,16 @@ function ReceiveInvoicePanel({ data, save, canReceive, session, config, onOpenMi
     </section>
   )
 }
+
+// The issue shown on a line. '' = no issue; older lines with units but no type count as Damage.
+const lineIssue = line => line.issueType || (Number(line.damageUnits || 0) > 0 ? 'Damage' : '')
+
+// No delivery line has this many cases; a bigger number is almost always a scanned barcode.
+const MAX_LINE_CASES = 999
+const tooManyCases = line => [line.casesReceived, line.freeCases].some(v => Math.abs(Number(v || 0)) > MAX_LINE_CASES)
+const BAD_QTY_STYLE = { borderColor: '#ef4444', background: '#fef2f2' }
+// Number boxes accept "167e6" as a number; block the letter.
+const blockExponent = e => { if (e.key === 'e' || e.key === 'E' || e.key === '+') e.preventDefault() }
 
 // Same list as staff-api/receiving-fees.php (RECEIVING_FEE_TYPES).
 const RECEIVING_FEE_TYPES = [

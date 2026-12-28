@@ -2188,13 +2188,17 @@ async function draftCall(token, path, opts = {}) {
   try {
     const res = await fetch(`${API_BASE}/receiving-drafts${path}`, { headers: authHeaders(token), ...opts })
     const data = await safeJson(res)
-    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}`, gone: !!data?.gone, locked: !!data?.locked, by: data?.by || '' }
     return data
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 export const fetchReceivingDrafts = token => draftCall(token, '')
 export const fetchReceivingDraft = (token, id) => draftCall(token, `/${id}`)
-export const saveReceivingDraft = (token, { id, payload, note }) => draftCall(token, '', { method: 'POST', body: JSON.stringify({ id: id || undefined, payload, note: note || '' }) })
+export const saveReceivingDraft = (token, { id, payload, note, editor }) => draftCall(token, '', { method: 'POST', body: JSON.stringify({ id: id || undefined, payload, note: note || '', editor }) })
+// One screen works on a draft at a time (claim = open it, takeover = take it from someone).
+export const claimReceivingDraft = (token, id, { editor, takeover }) => draftCall(token, `/${id}/claim`, { method: 'POST', body: JSON.stringify({ editor, takeover: !!takeover }) })
+export const heartbeatReceivingDraft = (token, id, editor) => draftCall(token, `/${id}/heartbeat`, { method: 'POST', body: JSON.stringify({ editor }) })
+export const releaseReceivingDraft = (token, id, editor) => draftCall(token, `/${id}/release`, { method: 'POST', keepalive: true, body: JSON.stringify({ editor }) })
 export const transferReceivingDraft = (token, id, { to, note }) => draftCall(token, `/${id}/transfer`, { method: 'PUT', body: JSON.stringify({ to, note: note || '' }) })
 export const deleteReceivingDraft = (token, id) => draftCall(token, `/${id}`, { method: 'DELETE' })
 
@@ -3669,11 +3673,11 @@ export const fetchReceipt = (token, id, q = '') => receiptsCall(token, encodeURI
 export const fetchReceiptCustomerEmail = (token, id) => receiptsCall(token, `${encodeURIComponent(id)}/customer-email`)
 export const emailReceipt = (token, id, body) => receiptsCall(token, `${encodeURIComponent(id)}/email`, { method: 'POST', body })
 // ── Customers (Markt POS customers + their receipts, read-only — pos-customers.php) ──
-async function customersCall(token, path, { method = 'GET', query = '' } = {}) {
+async function customersCall(token, path, { method = 'GET', query = '', body } = {}) {
   try {
-    const res = await fetch(`${API_BASE}/pos-customers${path ? `/${path}` : ''}${query ? `?${query}` : ''}`, { method, headers: authHeaders(token) })
+    const res = await fetch(`${API_BASE}/pos-customers${path ? `/${path}` : ''}${query ? `?${query}` : ''}`, { method, headers: authHeaders(token), body: body ? JSON.stringify(body) : undefined })
     const data = await safeJson(res)
-    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}`, matches: data?.matches }
     return data
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
@@ -3708,6 +3712,12 @@ export const fetchCustomers = (token, params) => customersCall(token, '', { quer
 export const fetchCustomer = (token, id) => customersCall(token, encodeURIComponent(id))
 export const refreshCustomers = token => customersCall(token, 'refresh', { method: 'POST' })
 export const loadOlderCustomerHistory = token => customersCall(token, 'history', { method: 'POST' })
+// body: { first_name, last_name, phone, email, allow_duplicate } — creates the customer in Markt POS
+export const setCustomerPoints = (token, id, body) => customersCall(token, `${encodeURIComponent(id)}/points`, { method: 'POST', body })
+export const fetchSignupLink = token => customersCall(token, 'signup-link')
+export const fetchPointReceipts = token => customersCall(token, 'point-receipts')
+export const awardCustomerPoints = (token, id, body) => customersCall(token, `${encodeURIComponent(id)}/award`, { method: 'POST', body })
+export const addCustomer = (token, body) => customersCall(token, '', { method: 'POST', body })
 // ── Wallet loyalty card (Apple / Google Wallet — wallet.php) ──
 async function walletCall(token, path, { method = 'GET', body } = {}) {
   try {
