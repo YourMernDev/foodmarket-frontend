@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useDismiss } from '../useDismiss.js'
 
 // Pick one or more products; only sales that have any of them are listed.
-export default function ReceiptProductFilter({ search, picked, onChange }) {
+export default function ReceiptProductFilter({ search, picked, onChange, placeholder = 'Product bought: name or scan barcode', label = 'Search sales by product' }) {
   const [text, setText] = useState('')
   const [found, setFound] = useState(null) // null = not searched yet
   const [open, setOpen] = useState(false)
@@ -30,7 +30,7 @@ export default function ReceiptProductFilter({ search, picked, onChange }) {
   return (
     <div className="rcp-prod" ref={ref}>
       <input type="search" value={text} onChange={e => { setText(e.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onKeyDown={onKey}
-        placeholder="Product bought: name or scan barcode" aria-label="Search sales by product" />
+        placeholder={placeholder} aria-label={label} />
       {open && found && (
         <div className="rcp-prod-list">
           {found.map(p => (

@@ -1252,7 +1252,7 @@ function OrderBoardCard({ order, canViewTotal, showSelect, selected, isSelectedF
           <li key={i}>
             <div className="kds-item-line">
               <span className="kds-qty">{item.quantity || 1}</span>
-              <span className="kds-item-name">{item.name}</span>
+              <span className="kds-item-name">{i + 1}. {item.name}</span>
             </div>
           </li>
         ))}
@@ -1855,7 +1855,9 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
       )}
       {pricePopup && <PricePopup
         {...pricePopup}
-        item={canViewItemPrice ? pricePopup.item : { name: pricePopup.item.name }}
+        // The popup shows price ÷ item.price as pounds: give it the per-pound price for
+        // weighed lines, and none for counted ones.
+        item={{ name: pricePopup.item.name, price: canViewItemPrice && isWeightBasedOrderItem(order, pricePopup.item) ? weightPlan(pricePopup.item).perLb : 0 }}
         onConfirm={(finalPrice) => {
           const { key, item, weightBased, mode } = pricePopup
           const p = finalPrice
@@ -2026,7 +2028,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                     </button>
                     <span className="req-line-qty">{item.quantity} <small>{weightBased ? (requested === 1 ? 'tray' : 'trays') : ''}</small></span>
                     <span className="req-line-name">
-                      {item.name}
+                      {index + 1}. {item.name}
                       {item.substitution && (
                         <span className="fulfill-sub-inline-tag" title="Scan/check the substitute, not the original UPC">
                           → {(item.substitution.substitute_product_name || '').trim()}
@@ -2161,7 +2163,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                                   : { key: 'sub', icon: ITEM_ACTION_ICONS.substitute, title: isSubstituted ? 'Change substitution' : 'Put substitution', hint: isSubstituted ? 'Pick a different product' : 'Pick a product to send instead',
                                       run: () => { setOpenKey(key); setPickerKey(key) } },
                                 { key: 'price', icon: ITEM_ACTION_ICONS.price, title: 'Put price manually', hint: weightBased ? 'Enter the total price' : 'Enter the price for each',
-                                  run: () => setPricePopup({ key, item, price: !canViewItemPrice ? null : manualLineTotal != null && weightBased ? manualLineTotal : (manualPrices[key] ?? (parseFloat(item.price) || 0)), weight: null, mode: 'manual', weightBased }) },
+                                  run: () => setPricePopup({ key, item, price: !canViewItemPrice ? null : weightBased ? manualLineTotal : (manualPrices[key] ?? (parseFloat(item.price) || 0)), weight: null, mode: 'manual', weightBased }) },
                                 // Without "View customer contact info" the address isn't sent to this browser;
                                 // the server looks it up and reports back if the order has none.
                                 !isSubstituted && { key: 'oos-email', icon: ITEM_ACTION_ICONS.email, title: subRecord?.status === 'pending' ? 'Email customer it\'s out of stock' : 'Mark as out of stock and email customer', hint: order.customer_email || !canViewCustomer ? 'Sends the customer an email now' : 'No customer email on this order',

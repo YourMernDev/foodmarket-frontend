@@ -1,7 +1,10 @@
 import DateRangePicker from './DateRangePicker.jsx'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { fetchWastageEntries, createWastageEntry, updateWastageEntry, deleteWastageEntry, fetchInventoryProducts, fetchWastageEntryPhotos, addWastageCondition, updateWastageCondition } from '../api.js'
+import { fetchWastageEntries, createWastageEntry, updateWastageEntry, deleteWastageEntry, fetchInventoryProducts, fetchWastageEntryPhotos, addWastageCondition, updateWastageCondition, fetchInventoryVendors } from '../api.js'
+import { addToVendorCreditDraft, draftUnitCost } from '../dailyReturnDraft.js'
+import { isPerLb } from '../productLookup.js'
+import PriceFlag from './PriceFlag.jsx'
 import { parseUtcTimestamp } from '../timezone.js'
 import { loadPdfLogo, drawPdfLogo } from '../pdfLogo.js'
 import ConfirmModal from './ConfirmModal.jsx'
@@ -34,14 +37,14 @@ function isReturnCondition(c) {
   return c === 'Return' || c === 'Return from Customer'
 }
 
-function todayISO() {
-  const d = new Date()
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+// "Today" is the store's day, whatever time zone the phone or computer is set to.
+function todayISO(timeZone) {
+  return new Date().toLocaleDateString('en-CA', { timeZone: timeZone || 'America/New_York' })
 }
-function monthStartISO() {
-  const d = new Date()
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-01'
+function monthStartISO(timeZone) {
+  return todayISO(timeZone).slice(0, 8) + '01'
 }
+const isPartQuantity = v => Number(v) > 0 && !Number.isInteger(Number(v))
 function money(v) {
   return `$${Number(v || 0).toFixed(2)}`
 }
@@ -704,8 +707,8 @@ function WastageRecordView({ config, session, access, recordType }) {
   // What every report below shows: the period's entries narrowed to the chosen vendor.
   const entries = useMemo(() => filterByVendor(allEntries, activeVendor), [allEntries, activeVendor])
   const [loading, setLoading] = useState(false)
-  const [filterFrom, setFilterFrom] = useState(monthStartISO())
-  const [filterTo, setFilterTo] = useState(todayISO())
+  const [filterFrom, setFilterFrom] = useState(() => monthStartISO(config.timezone))
+  const [filterTo, setFilterTo] = useState(() => todayISO(config.timezone))
   const [filterDept, setFilterDept] = useState('all')
   const [exportingPdf, setExportingPdf] = useState(false)
   const [confirmDialog, setConfirmDialog] = useState(null)
@@ -716,6 +719,16 @@ function WastageRecordView({ config, session, access, recordType }) {
   const [editImages, setEditImages] = useState([])
   const [editSaving, setEditSaving] = useState(false)
   const [editError, setEditError] = useState('')
+  const canPrice = recordType === 'DAILY_RETURN' && (access.has('creditMemo.vendor') || access.has('*'))
+  const [editCost, setEditCost] = useState('')
+  const [editSource, setEditSource] = useState('custom') // inv:<line> | ven:<id> | custom
+  const [editVendorId, setEditVendorId] = useState('')
+  const [vendors, setVendors] = useState([])
+  const [newCost, setNewCost] = useState('')
+  // A cost typed for one item never carries over to the next one picked.
+  useEffect(() => { setNewCost('') }, [selectedInventoryProduct?.id])
+  const [draftNotice, setDraftNotice] = useState(null) // { ok, text }
+  const [draftingId, setDraftingId] = useState(null)
   const editPhotoInputRef = useRef(null)
 
   const isOther = selectedItemId === '__other__'
@@ -803,6 +816,7 @@ function WastageRecordView({ config, session, access, recordType }) {
     setDailyReturnImages([])
     setScannedBarcode(null); setScannedPrice(null)
     setSelectedInventoryProduct(null)
+    setNewCost('')
     if (photoInputRef.current) photoInputRef.current.value = ''
   }
 
@@ -889,12 +903,12 @@ function WastageRecordView({ config, session, access, recordType }) {
         // the recorded loss). Matches Credit Memo's own COST-only rule for
         // the same product data (see productToRowPatch in CreditMemoTab.jsx).
         unit_price: selectedInventoryProduct
-          ? Number(selectedInventoryProduct.cost || 0)
+          ? Number(selectedInventoryProduct.cost || newCost || 0)
           : (isOther ? (scannedPrice ?? 0) : Number(selectedItem?.price || 0)),
         notes: notes.trim(),
         department_id: activeDept !== 'all' ? activeDept : (myDeptId || ''),
         logged_by: session.employee?.displayName || session.employee?.firstName || session.employeeId || '',
-        logged_date: todayISO(),
+        // No logged_date: the server stamps the store's day, so a wrong phone clock cannot shift it.
         barcode: selectedInventoryProduct
           ? (selectedInventoryProduct.upc || selectedInventoryProduct.upc_digits || null)
           : (scannedBarcode || null),
@@ -993,6 +1007,40 @@ function WastageRecordView({ config, session, access, recordType }) {
     setEditConditionType(row.condition_type || '')
     setEditImages([])
     setEditError('')
+    setEditCost(draftUnitCost(row) === null ? '' : String(draftUnitCost(row)))
+    setEditSource('custom')
+    setEditVendorId(String(row.vendor_id || ''))
+    if (canPrice && !vendors.length) fetchInventoryVendors(session.token).then(res => { if (res.ok) setVendors(res.vendors || []) })
+  }
+
+  // "Cost from": an invoice it was received on, a vendor's Inventory cost, or typed by hand.
+  function pickCostSource(value) {
+    setEditSource(value)
+    const [kind, id] = value.split(':')
+    const pick = kind === 'inv' ? (editEntry.receiving_sources || []).find(s => String(s.line_id) === id)
+      : kind === 'ven' ? (editEntry.product_vendors || []).find(v => String(v.id) === id) : null
+    if (!pick) return
+    setEditCost(String(Number(kind === 'inv' ? pick.cost_per_unit : pick.cost)))
+    const vendorId = String(kind === 'inv' ? pick.vendor_id : pick.id)
+    if (vendorId) setEditVendorId(vendorId)
+  }
+
+  async function sendToCreditDraft(row) {
+    setDraftNotice(null)
+    const missing = [!row.vendor_name && 'a vendor', draftUnitCost(row) === null && 'a unit cost'].filter(Boolean)
+    if (missing.length) {
+      openEditEntry(row)
+      setEditError(`Add ${missing.join(' and ')}, save, then tap Credit draft again.`)
+      return
+    }
+    setDraftingId(row.id)
+    try {
+      setDraftNotice({ ok: true, text: await addToVendorCreditDraft(session.token, row) })
+    } catch (err) {
+      setDraftNotice({ ok: false, text: err.message || 'Could not add to the draft.' })
+    } finally {
+      setDraftingId(null)
+    }
   }
 
   function closeEditEntry() {
@@ -1025,6 +1073,20 @@ function WastageRecordView({ config, session, access, recordType }) {
       setEditError('Quantity must be greater than 0.')
       return
     }
+    // Cost and vendor are only sent when changed (a new vendor unlinks the old invoice).
+    const changes = {}
+    const lineId = editSource.startsWith('inv:') ? Number(editSource.slice(4)) : null
+    const newLine = lineId !== null && lineId !== Number(editEntry.receiving_line_id)
+    // Picking another invoice saves its cost too, even when the figure is the same.
+    if (canPrice && editCost !== '' && (newLine || Number(editCost) !== draftUnitCost(editEntry))) {
+      if (!(Number(editCost) > 0)) { setEditError('Unit cost must be greater than 0.'); return }
+      changes.unit_price = Number(editCost)
+    }
+    if (canPrice && newLine) changes.receiving_line_id = lineId // the server takes the vendor from the invoice
+    else if (canPrice && editVendorId !== String(editEntry.vendor_id || '')) {
+      changes.vendor_id = editVendorId
+      changes.vendor_name = vendors.find(v => String(v.pos_vendor_id) === editVendorId)?.name || ''
+    }
     setEditSaving(true)
     setEditError('')
     try {
@@ -1032,8 +1094,9 @@ function WastageRecordView({ config, session, access, recordType }) {
         quantity: nextQuantity,
         condition_type: editConditionType,
         images: editImages,
+        ...changes,
       })
-      setEntries(current => current.map(row => row.id === updated.id ? updated : row))
+      setEntries(current => current.map(row => row.id === updated.id ? { ...row, ...updated } : row))
       setEditEntry(null)
       setEditImages([])
       setFormMsg('Daily Return updated successfully.')
@@ -1080,7 +1143,7 @@ function WastageRecordView({ config, session, access, recordType }) {
   }, {})
 
   // Today's entries for staff view (no prices)
-  const todayEntries = entries.filter(e => e.logged_date === todayISO())
+  const todayEntries = entries.filter(e => e.logged_date === todayISO(config.timezone))
 
   const logForm = (showPrices) => (
     <>
@@ -1133,6 +1196,14 @@ function WastageRecordView({ config, session, access, recordType }) {
             <div>
               <div className="wastage-field-label">Quantity</div>
               <input className="wastage-qty-input" type="number" min="0.5" step="0.5" value={quantity} onChange={e => setQuantity(e.target.value)} />
+              {isPartQuantity(quantity) && !(selectedInventoryProduct && isPerLb(selectedInventoryProduct)) && <small className="wastage-edit-error">{quantity} is not a whole number. Check it, unless this item is sold by weight.</small>}
+              {showPrices && recordType === 'DAILY_RETURN' && selectedInventoryProduct && !(Number(selectedInventoryProduct.cost) > 0) && (
+                <>
+                  <div className="wastage-field-label" style={{ marginTop: 10 }}>Unit Cost</div>
+                  <input className="wastage-qty-input" type="number" min="0.01" step="0.01" inputMode="decimal" value={newCost} onChange={e => setNewCost(e.target.value)} placeholder="0.00" />
+                  <small className="wastage-edit-error">Inventory has no cost for this item. Without one the loss shows $0.00.</small>
+                </>
+              )}
             </div>
             <div>
               <div className="wastage-field-label">Condition <span className="wastage-required-mark">*</span></div>
@@ -1331,10 +1402,10 @@ function WastageRecordView({ config, session, access, recordType }) {
     ...(splitDetails ? [
       { id: 'sku', label: 'SKU / UPC', width: 118, nowrap: true, render: row => (row.barcode ? <span className="wastage-sku">{row.barcode}</span> : '—') },
       { id: 'returns', label: 'Returns', width: 116, render: row => (row.condition_type ? <span className="wastage-condition-badge" style={{ marginLeft: 0 }}>{row.condition_type}</span> : '—') },
-      { id: 'vendor', label: 'Vendor', width: 124, render: row => row.vendor_name || '—' },
+      { id: 'vendor', label: 'Vendor', width: 124, render: row => row.vendor_name || <span className="tc-pill warn">No vendor</span> },
     ] : []),
     { id: 'qty', label: 'Qty', mobileLabel: 'Quantity', align: 'right', width: 50, render: row => formatQuantity(row.quantity) },
-    { id: 'unit', label: 'Unit Price', align: 'right', width: 82, render: row => money(row.unit_price) },
+    { id: 'unit', label: 'Unit Price', align: 'right', width: 82, render: row => (splitDetails && !(Number(row.unit_price) > 0) ? <span className="tc-pill warn">No cost</span> : <>{money(row.unit_price)}{splitDetails && <PriceFlag row={row} />}</>) },
     { id: 'total', label: 'Total Loss', align: 'right', width: 88, render: row => <strong style={{ color: 'var(--danger)' }}>{money(row.total_cost)}</strong> },
     // Who + when in one column (name, time underneath) so the row fits without scrolling sideways.
     {
@@ -1348,13 +1419,18 @@ function WastageRecordView({ config, session, access, recordType }) {
     },
     { id: 'notes', label: 'Notes', width: '10%', render: row => <ExpandableText text={row.notes} /> },
     {
-      id: 'actions', label: '', mobileLabel: 'Actions', locked: true, width: 120,
+      id: 'actions', label: '', mobileLabel: 'Actions', locked: true, width: canOpenCreditMemo ? 210 : 120,
       render: row => (
         <div className="wastage-row-actions">
           {recordType === 'DAILY_RETURN' && row.processed_status !== 'CREDITED' && (
             <button type="button" className="settings-secondary-btn" onClick={() => openEditEntry(row)}>Edit</button>
           )}
           <button className="settings-danger-btn" onClick={() => handleDelete(row.id)}>Delete</button>
+          {canOpenCreditMemo && row.processed_status !== 'CREDITED' && (
+            <button type="button" className="settings-secondary-btn" disabled={draftingId !== null} onClick={() => sendToCreditDraft(row)}>
+              {draftingId === row.id ? 'Adding…' : 'Credit draft'}
+            </button>
+          )}
         </div>
       ),
     },
@@ -1591,6 +1667,7 @@ function WastageRecordView({ config, session, access, recordType }) {
               <label className="wastage-edit-field">
                 <span>Quantity</span>
                 <input type="number" min="0.01" step="0.01" value={editQuantity} onChange={e => setEditQuantity(e.target.value)} required autoFocus />
+                {isPartQuantity(editQuantity) && <small className="wastage-edit-error">{editQuantity} is not a whole number. Check it, unless this item is sold by weight.</small>}
               </label>
               <label className="wastage-edit-field">
                 <span>Reason / Condition</span>
@@ -1622,7 +1699,40 @@ function WastageRecordView({ config, session, access, recordType }) {
                 </div>
                 <small>{Number(editEntry.photo_count || (editEntry.image_data ? 1 : 0))} existing, {editImages.length} new. Existing images are retained.</small>
               </div>
-              <p className="wastage-edit-limit-note">Only quantity, reason, and additional images can be changed.</p>
+              {canPrice && (
+                <>
+                  <label className="wastage-edit-field">
+                    <span>Cost From</span>
+                    <select value={editSource} onChange={e => pickCostSource(e.target.value)}>
+                      <option value="custom">A different cost (type it)</option>
+                      {(editEntry.receiving_sources || []).filter(s => Number(s.cost_per_unit) > 0).map(s => (
+                        <option key={s.line_id} value={`inv:${s.line_id}`}>
+                          {[s.vendor_name, s.invoice_number && `Invoice #${s.invoice_number}`, s.received_date && formatDate(s.received_date.slice(0, 10)), money(s.cost_per_unit)].filter(Boolean).join(' · ')}
+                        </option>
+                      ))}
+                      {(editEntry.product_vendors || []).filter(v => Number(v.cost) > 0).map(v => (
+                        <option key={v.id} value={`ven:${v.id}`}>{v.name} · Inventory cost · {money(v.cost)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="wastage-edit-field">
+                    <span>Unit Cost</span>
+                    <input type="number" min="0.0001" step="any" inputMode="decimal" value={editCost} onChange={e => { setEditCost(e.target.value); setEditSource('custom') }} placeholder="0.00" />
+                    {draftUnitCost(editEntry) !== null && Number(editCost) > 0 && Number(editCost) !== draftUnitCost(editEntry) && (
+                      <small><PriceFlag row={{ chosen_cost: editCost, cost_before: draftUnitCost(editEntry) }} /></small>
+                    )}
+                  </label>
+                  <label className="wastage-edit-field">
+                    <span>Vendor</span>
+                    <select data-search value={editVendorId} onChange={e => { setEditVendorId(e.target.value); setEditSource('custom') }}>
+                      <option value="">No vendor</option>
+                      {editEntry.vendor_id && !vendors.some(v => String(v.pos_vendor_id) === String(editEntry.vendor_id)) && <option value={String(editEntry.vendor_id)}>{editEntry.vendor_name}</option>}
+                      {vendors.map(v => <option key={v.pos_vendor_id} value={String(v.pos_vendor_id)}>{v.name}</option>)}
+                    </select>
+                  </label>
+                </>
+              )}
+              {!canPrice && <p className="wastage-edit-limit-note">Only quantity, reason, and additional images can be changed.</p>}
             </div>
             <div className="cm-modal-footer">
               <button type="button" className="settings-secondary-btn" onClick={closeEditEntry} disabled={editSaving}>Cancel</button>
@@ -1806,6 +1916,7 @@ function WastageRecordView({ config, session, access, recordType }) {
                   <h3>Entries by day</h3>
                   {historyColumns.menu}
                 </div>
+                {draftNotice && <div className={draftNotice.ok ? 'cm-draft-msg' : 'timeclock-notice wastage-edit-error'} role="status">{draftNotice.text}</div>}
                 {Object.entries(grouped)
                   .sort(([a], [b]) => b.localeCompare(a))
                   .map(([date, rows]) => (

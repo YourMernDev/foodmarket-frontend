@@ -22,7 +22,7 @@ export default function PricePopup({ item, price, weight, mode, optionalWeightAl
       <div className="cm-modal price-popup" onClick={e => e.stopPropagation()}>
         <div className="price-popup-title">{title}</div>
         <div className="price-popup-item">{item?.name}</div>
-        {calcWeight && <div className="price-popup-weight">{calcWeight.toFixed(3)} {unitLabel(item?.unit || 'lb')}</div>}
+        {calcWeight > 0 && <div className="price-popup-weight">{calcWeight.toFixed(3)} {unitLabel(item?.unit || 'lb')}</div>}
         <div className="price-popup-input-row">
           <span className="price-popup-dollar">$</span>
           <input

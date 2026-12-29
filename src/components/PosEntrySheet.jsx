@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fetchPosEntry, fetchPosEntryQueue, savePosEntryPrices, markPosEntryDone, undoPosEntryDone, checkPosEntry, acceptPosEntryLine, sendPosEntryToPos, findPosEntryNewItems, sendPosEntryCorrection, markPosEntryCorrectionDone } from '../api.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
 import { BACK_END_BASE, APP_BASE } from '../frontEnd.js'
 import PosEntryItems from './PosEntryItems.jsx'
+import DataTable, { useTableColumns } from './DataTable.jsx'
+import DateRangePicker from './DateRangePicker.jsx'
 
 // POS Entry sheet (pos-entry.php): what to change in Markt POS for one received
 // invoice — new retail prices typed for low-margin items (the Excel "PRICE CHANGE
@@ -37,6 +39,7 @@ export function posEntryTaskText(l, t) {
   if (t === 'pack') return `Pack ${l.before.inPos && l.before.pack ? qty(l.before.pack) + ' → ' : ''}${qty(l.caseCount)}`
   // Store rule: a negative QOH counts as 0 — the units received become the QOH.
   if (t === 'qoh' && l.before?.qoh < 0) return `Set QOH to ${qty(l.addUnits)} (POS shows ${qty(l.before.qoh)} — counted as 0)`
+  if (t === 'qoh' && l.qohMaybeCounted) return `Check QOH: POS already showed ${qty(l.addUnits)}, same as received. Add only if these are not counted yet`
   if (t === 'qoh') return `Add +${qty(l.addUnits)} to QOH`
   return t
 }
@@ -484,7 +487,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
             <div className="pe-cf" role="dialog" aria-label="QOH may already be added" onClick={e => e.stopPropagation()}>
               <div className="pe-cf-head">⚠ QOH may already be added</div>
               <div className="pe-cf-scroll">
-                <p className="pe-cf-lead">These {holdQoh.length === 1 ? 'item was' : 'items were'} <b>not sent</b>. Their QOH in Markt POS is already higher than when this invoice was saved — someone probably added the received units already:</p>
+                <p className="pe-cf-lead">These {holdQoh.length === 1 ? 'item was' : 'items were'} <b>not sent</b>. Markt POS already seems to count the received units (QOH went up, or a new item already showed them):</p>
                 <table className="pe-cf-table">
                   <thead><tr><th>Item</th><th>QOH in Markt POS</th></tr></thead>
                   <tbody>{holdQoh.map(h => (
@@ -570,19 +573,48 @@ export function PosEntryPage({ session }) {
     onChanged={() => { try { localStorage.setItem('orv_pos_entry_changed', String(Date.now())) } catch {} }} />
 }
 
-// Inventory → POS Entry: invoices waiting for (or done with) POS entry.
+// Inventory → POS Entry: invoices waiting for (or done with) POS entry, newest first.
+const NO_FILTERS = { search: '', item: '', vendor: '', date_from: '', date_to: '' }
+const SORTS = {
+  newest: null, // the server's order
+  oldest: list => [...list].reverse(),
+  fix: list => [...list].sort((a, b) => Number(b.wrong_lines || 0) - Number(a.wrong_lines || 0)),
+  left: list => [...list].sort((a, b) => leftToCheck(b) - leftToCheck(a)),
+}
+const leftToCheck = i => Math.max(0, Number(i.task_lines || 0) - Number(i.ok_lines || 0))
+
+function PosEntryProgress({ invoice: i }) {
+  const total = Number(i.task_lines || 0)
+  if (!i.status || !total) return <span className="pe-sub">—</span>
+  const ok = Number(i.ok_lines || 0)
+  const wrong = Number(i.wrong_lines || 0)
+  return (
+    <div className="pe-q-prog">
+      <div className="pe-q-bar"><i className="ok" style={{ width: `${ok / total * 100}%` }} /><i className="bad" style={{ width: `${wrong / total * 100}%` }} /></div>
+      <small>{ok} of {total} checked{wrong ? <b> · {wrong} to fix</b> : null}</small>
+    </div>
+  )
+}
+
 export function PosEntryQueue({ session, toast }) {
   const token = session.token
   const [status, setStatus] = useState('open')
-  const [search, setSearch] = useState('')
-  const [q, setQ] = useState('')
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [applied, setApplied] = useState(NO_FILTERS) // filters, a moment after typing stops
+  const [sortBy, setSortBy] = useState('newest')
   const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
   const [openId, setOpenId] = useState(null)
+  const request = useRef(0)
   async function load() {
-    const r = await fetchPosEntryQueue(token, status, q)
-    setData(r.ok ? r : { invoices: [], counts: {}, error: r.error })
+    const n = ++request.current
+    setLoading(true)
+    const r = await fetchPosEntryQueue(token, status, applied)
+    if (n !== request.current) return // an older search answered late
+    setData(r.ok ? r : { invoices: [], counts: {}, vendors: [], error: r.error })
+    setLoading(false)
   }
-  useEffect(() => { load() }, [status, q]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load() }, [status, applied]) // eslint-disable-line react-hooks/exhaustive-deps
   // Sheets open in their own tab — refresh when one saves something or this tab comes back.
   useEffect(() => {
     const onStorage = e => { if (e.key === 'orv_pos_entry_changed') load() }
@@ -590,8 +622,15 @@ export function PosEntryQueue({ session, toast }) {
     window.addEventListener('storage', onStorage)
     document.addEventListener('visibilitychange', onVisible)
     return () => { window.removeEventListener('storage', onStorage); document.removeEventListener('visibilitychange', onVisible) }
-  }, [status, q]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const t = setTimeout(() => setQ(search.trim()), 350); return () => clearTimeout(t) }, [search])
+  }, [status, applied]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const t = setTimeout(() => setApplied({ ...filters, search: filters.search.trim(), item: filters.item.trim() }), 300)
+    return () => clearTimeout(t)
+  }, [filters])
+
+  const set = patch => setFilters(f => ({ ...f, ...patch }))
+  const searching = !!(applied.search || applied.item)
+  const filtered = Object.values(filters).some(Boolean)
   const c = data?.counts || {}
   const chips = [
     ['open', 'To do', (c.todo || 0) + (c.in_progress || 0) + (c.needs_correction || 0)],
@@ -599,35 +638,83 @@ export function PosEntryQueue({ session, toast }) {
     ['verified', 'Verified', c.verified || 0],
     ['all', 'All', null],
   ]
+  const rows = useMemo(() => (SORTS[sortBy] ? SORTS[sortBy](data?.invoices || []) : data?.invoices || []), [data, sortBy])
+  const columns = useTableColumns('inventory-pos-entry', [
+    { id: 'received', label: 'Received', nowrap: true, render: i => dateUS(i.receiving_date) || '—' },
+    { id: 'vendor', label: 'Vendor', render: i => <strong>{i.vendor_name || 'Vendor'}</strong> },
+    { id: 'number', label: 'Invoice #', locked: true, render: i => i.invoice_number || '—' },
+    ...(applied.item ? [{ id: 'matched', label: 'Matching items', render: i => <span title={i.matched_items || ''}>{i.matched_items || '—'}</span> }] : []),
+    { id: 'items', label: 'Items', align: 'right', render: i => i.line_count ?? '—' },
+    { id: 'by', label: 'Received by', render: i => i.created_by || '—' },
+    { id: 'progress', label: 'Checked in POS', render: i => <PosEntryProgress invoice={i} /> },
+    { id: 'status', label: 'Status', render: i => <PosEntryPill status={i.status} /> },
+    { id: 'open', label: '', mobileLabel: '', locked: true, className: 'orv-chevron-cell', render: () => <span className="inv-tr-chevron">›</span> },
+  ])
+
   return (
     <div className="inv-panel pe-queue">
-      <div className="inv-panel-head"><h3>POS Entry</h3></div>
-      <p className="pe-hint">Every invoice saved in Receive Invoice lists what to change in Markt POS: new prices, cost, pack, QOH and new items. Data entry does it in Markt POS and taps Done; the portal checks Markt POS.</p>
-      <div className="pe-queue-tools">
-        <div className="pe-chips">
-          {chips.map(([id, label, n]) => <button key={id} className={status === id && !q ? 'on' : ''} onClick={() => { setStatus(id); setSearch(''); setQ('') }}>{label}{n !== null ? <span>{n}</span> : null}</button>)}
+      <div className="inv-tracker-head">
+        <div>
+          <div className="inv-kicker">Markt POS</div>
+          <h3>POS Entry</h3>
         </div>
-        <input className="pe-search" type="search" placeholder="Find an invoice # or vendor" value={search} onChange={e => setSearch(e.target.value)} />
+        <div className="orv-panel-corner">
+          <span className="pe-sub">{loading ? 'Loading…' : `${rows.length} invoice${rows.length === 1 ? '' : 's'}`}</span>
+          <button type="button" className="inv-btn" disabled={loading} onClick={load}>↻ Refresh</button>
+          {columns.menu}
+        </div>
       </div>
-      {data?.error && <div className="pe-err">{data.error}</div>}
-      {!data ? <div className="pe-empty">Loading…</div> : data.invoices.length === 0 ? (
-        <div className="pe-empty">{q ? 'No invoice matches.' : status === 'open' ? 'Nothing waiting for POS entry. 🎉' : 'None.'}</div>
-      ) : (
-        <div className="pe-queue-list">
-          {data.invoices.map(i => (
-            <button key={i.id} className="pe-queue-row" title="Opens in a new tab" onClick={() => { if (!openPosEntryTab(i.id)) setOpenId(i.id) }}>
-              <div className="pe-queue-main">
-                <b>{i.vendor_name || 'Vendor'}</b>
-                <span>#{i.invoice_number} · {dateUS(i.receiving_date)}{i.created_by ? ` · by ${i.created_by}` : ''}</span>
-              </div>
-              <div className="pe-queue-side">
-                <PosEntryPill status={i.status} />
-                {i.status && i.task_lines > 0 && <span className="pe-sub">{i.ok_lines} of {i.task_lines} checked{Number(i.wrong_lines) ? ` · ${i.wrong_lines} to fix` : ''}</span>}
-              </div>
-            </button>
-          ))}
+      <p className="pe-hint">Every invoice saved in Receive Invoice lists what to change in Markt POS: new prices, cost, pack, QOH and new items. Data entry does it in Markt POS and taps Done; the portal checks Markt POS.</p>
+
+      <div className="inv-tracker-toolbar pe-q-toolbar">
+        <label className="inv-tb-field inv-tb-search"><span>Search</span>
+          <input className="inv-input" type="search" value={filters.search} onChange={e => set({ search: e.target.value })} placeholder="Invoice #, vendor…" />
+        </label>
+        <label className="inv-tb-field inv-tb-search"><span>Search item</span>
+          <input className="inv-input" type="search" value={filters.item} onChange={e => set({ item: e.target.value })} placeholder="Item name, UPC or vendor code…" />
+        </label>
+        <label className="inv-tb-field"><span>Vendor</span>
+          <select className="inv-input" value={filters.vendor} onChange={e => set({ vendor: e.target.value })}>
+            <option value="">All vendors</option>
+            {(data?.vendors || []).map(v => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </label>
+        <div className="inv-tb-field"><span>Received dates</span>
+          <DateRangePicker from={filters.date_from} to={filters.date_to} align="right" onChange={(f, t) => set({ date_from: f || '', date_to: t || '' })} />
         </div>
-      )}
+        <label className="inv-tb-field"><span>Sort</span>
+          <select className="inv-input" value={sortBy} onChange={e => setSortBy(e.target.value)}>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="fix">Most to fix</option>
+            <option value="left">Most left to check</option>
+          </select>
+        </label>
+        {filtered && <button type="button" className="inv-btn inv-tb-clear" onClick={() => setFilters(NO_FILTERS)}>Clear</button>}
+      </div>
+
+      <div className="inv-status-filter-pills">
+        {chips.map(([id, label, n]) => (
+          <button key={id} type="button" className={status === id && !searching ? 'active' : ''} onClick={() => { setStatus(id); set({ search: '', item: '' }) }}>
+            {label}{n !== null ? <span className="pe-q-count">{n}</span> : null}
+          </button>
+        ))}
+      </div>
+      {searching && <p className="pe-hint">Searching every status.</p>}
+
+      {data?.error && <div className="pe-err">{data.error}</div>}
+      <div className="inv-tracker-list">
+        <DataTable
+          columns={columns.columns}
+          rows={rows}
+          rowKey="id"
+          onRowClick={i => { if (!openPosEntryTab(i.id)) setOpenId(i.id) }}
+          loading={loading && !data}
+          minWidth={760}
+          emptyMessage={filtered ? 'No invoice matches.' : status === 'open' ? 'Nothing waiting for POS entry. 🎉' : 'None.'}
+        />
+      </div>
+      {data?.limit && data.invoices.length >= data.limit && <p className="pe-hint">Showing the newest {data.limit}. Search or pick dates to find older invoices.</p>}
       {openId && <PosEntrySheet token={token} invoiceId={openId} toast={toast} onClose={() => { setOpenId(null); load() }} />}
     </div>
   )

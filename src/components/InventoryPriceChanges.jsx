@@ -176,23 +176,28 @@ function KeepPriceModal({ line, onSave, onClose }) {
   }
 
   return createPortal(
-    <div className="cm-backdrop" onClick={onClose}>
-      <form className="cm-modal pc-keep-modal" role="dialog" aria-label="Keep price" onClick={e => e.stopPropagation()} onSubmit={submit}>
-        <strong>Keep the price at {money(line.current_retail)}?</strong>
-        <p>{line.description} · margin {pct(line.current_margin)}</p>
-        <label className="drp-field"><span>Why stays the same?</span>
-          <select value={reason} autoFocus onChange={e => setReason(e.target.value)}>
-            <option value="">Choose a reason…</option>
-            {KEEP_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
-          </select>
-        </label>
-        <label className="drp-field"><span>{reason === 'Other' ? 'Reason' : 'Note (optional)'}</span>
-          <input type="text" maxLength={255} value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. same price as the store down the road" />
-        </label>
-        {error && <div className="doc-upload-error">{error}</div>}
-        <div className="cm-actions">
-          <button type="button" className="cm-btn-cancel" onClick={onClose}>Cancel</button>
-          <button type="submit" className="cm-btn-confirm" disabled={saving}>{saving ? 'Saving…' : 'Keep price'}</button>
+    <div className="cm-modal-overlay" onClick={onClose}>
+      <form className="cm-modal-box pc-keep-modal" role="dialog" aria-label="Keep price" onClick={e => e.stopPropagation()} onSubmit={submit}>
+        <div className="cm-modal-header">
+          <strong>Keep the price at {money(line.current_retail)}?</strong>
+          <button type="button" className="cm-modal-close" aria-label="Close" onClick={onClose}>×</button>
+        </div>
+        <div className="cm-modal-body ol-box-body">
+          <p>{line.description} · margin {pct(line.current_margin)}</p>
+          <label className="drp-field"><span>Why stays the same?</span>
+            <select value={reason} autoFocus onChange={e => setReason(e.target.value)}>
+              <option value="">Choose a reason…</option>
+              {KEEP_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <label className="drp-field"><span>{reason === 'Other' ? 'Reason' : 'Note (optional)'}</span>
+            <input type="text" maxLength={255} value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. same price as the store down the road" />
+          </label>
+          {error && <div className="doc-upload-error">{error}</div>}
+        </div>
+        <div className="cm-modal-footer">
+          <button type="button" className="settings-secondary-btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="settings-primary-btn" disabled={saving}>{saving ? 'Saving…' : 'Keep price'}</button>
         </div>
       </form>
     </div>,

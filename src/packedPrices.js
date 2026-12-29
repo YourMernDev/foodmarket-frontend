@@ -1,6 +1,6 @@
 // What each online order line came to once packed (Accounting → Online Orders).
 
-// "2-3 lb" / "approx 1.5 lb" in a line's selections → { min, max } pounds per tray.
+// "2-3 lb" / "approx 1.5 lb" / "Special Tray 1 lb." in a line's selections → { min, max } pounds per tray.
 export function trayRange(selections) {
   if (!selections?.length) return null
   for (const selection of selections) {
@@ -9,6 +9,8 @@ export function trayRange(selections) {
     if (range) return { min: parseFloat(range[1]), max: parseFloat(range[2]) }
     const approx = text.match(/approx\.?\s*(\d+\.?\d*)\s*lb/i)
     if (approx) return { min: parseFloat(approx[1]), max: parseFloat(approx[1]) }
+    const fixed = text.match(/tray\D*?(\d+\.?\d*)\s*lbs?\b/i)
+    if (fixed) return { min: parseFloat(fixed[1]), max: parseFloat(fixed[1]) }
   }
   return null
 }

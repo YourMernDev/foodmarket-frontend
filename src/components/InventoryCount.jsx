@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fetchInventoryCounts, startInventoryCount, fetchInventoryCount, setInventoryCountOpen, lookupCountItem, saveCountEntry, undoCountEntry, decideCountItem, markCountPosDone, sendCountToPos, checkCountPos, undoCountPos, acceptCountPos, fetchCountUncounted, fetchCountPosLog, decideCountUncounted } from '../api.js'
+import { fetchInventoryCounts, startInventoryCount, fetchInventoryCount, setInventoryCountOpen, lookupCountItem, saveCountEntry, undoCountEntry, decideCountItem, markCountPosDone, sendCountToPos, checkCountPos, undoCountPos, acceptCountPos, fetchCountUncounted, fetchCountPosLog, decideCountUncounted, assignCountUncounted } from '../api.js'
 import BarcodeScanner from './BarcodeScanner.jsx'
 import MeasureForm from './MeasureForm.jsx'
 import { loadScanPrefs, saveScanPrefs, unlockScanAudio, playScanSound } from '../scanFeedback.js'
@@ -44,7 +44,7 @@ function InvoiceNote({ it }) {
 
 const Pill = ({ s }) => { const [l, c] = STATUS[s] || [s, '']; return <span className={`ic-pill ${c}`}>{l}</span> }
 
-function ScanPanel({ token, count, onSaved, mine }) {
+function ScanPanel({ token, count, onSaved, mine, assigned }) {
   const [code, setCode] = useState('')
   const [found, setFound] = useState(null)
   const [qty, setQty] = useState('')
@@ -164,6 +164,18 @@ function ScanPanel({ token, count, onSaved, mine }) {
               onSkipped={reason => { setMeasure(null); setMeasureMsg(`${measure.name}: ${reason.toLowerCase()}, no measurements needed.`); setTimeout(() => codeRef.current?.focus(), 50) }}
               onCancel={() => { setMeasure(null); codeRef.current?.focus() }} />
           )}
+        </div>
+      )}
+
+      {assigned?.length > 0 && (
+        <div className="ic-mine">
+          <h4>Assigned to you ({assigned.length})</h4>
+          {assigned.map(a => (
+            <div key={a.upc} className="ic-mine-row">
+              <div><b>{a.description}</b><span>{a.upc}{a.locations ? ` · ${a.locations}` : ''}</span></div>
+              <div className="ic-mine-side"><button type="button" className="inv-btn" disabled={busy} onClick={() => { setCode(a.upc); lookup(a.upc) }}>Count</button></div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -404,6 +416,7 @@ function NotCountedPanel({ token, count, onChanged }) {
   const [confirmZero, setConfirmZero] = useState(false)
   const [note, setNote] = useState('')
   const [decided, setDecided] = useState({}) // counts for the Skipped / Marked 0 buttons, kept across views
+  const [who, setWho] = useState('') // staff member picked for "Assign"
   async function load(offset = 0) {
     const r = await fetchCountUncounted(token, count.id, { search: q, dept, sort, offset, view })
     if (!r.ok) { setData(d => ({ ...(d || {}), error: r.error, items: d?.items || [] })); return }
@@ -424,6 +437,16 @@ function NotCountedPanel({ token, count, onChanged }) {
     setMsg({ skip: `${r.done} skipped: left alone in Markt POS.`, zero: `${r.done} marked 0: they are on the POS entry list to remove.`, unskip: `${r.done} back on the list.`, unzero: `${r.done} back on the list.` }[action])
     setSel({}); setConfirmZero(false); setNote('')
     load(0); onChanged()
+  }
+  // '__none' takes the picked items away from whoever has them.
+  async function assign() {
+    setErr(''); setMsg(''); setBusy('assign')
+    const r = await assignCountUncounted(token, count.id, picked, who === '__none' ? '' : who)
+    setBusy('')
+    if (!r.ok) { setErr(r.error); return }
+    setMsg(who === '__none' ? 'Assignment removed.' : `${r.done} assigned to ${r.name}. They see them on the Scan tab of this count.`)
+    setSel({})
+    load(0)
   }
   const dec = decided
   const synced = (() => { try { return JSON.parse(data?.syncedAt || 'null')?.syncedAt } catch { return null } })()
@@ -452,6 +475,12 @@ function NotCountedPanel({ token, count, onChanged }) {
         {items.length > 0 && (
           <div className="ic-bulk ic-nc-bulk">
             <label><input type="checkbox" checked={items.length > 0 && items.slice(0, 50).every(it => sel[it.upc])} onChange={e => setSel(e.target.checked ? Object.fromEntries(items.slice(0, 50).map(it => [it.upc, true])) : {})} /> Select {Math.min(50, items.length)}</label>
+            <select value={who} onChange={e => setWho(e.target.value)} aria-label="Staff member">
+              <option value="">Assign to…</option>
+              {(data?.employees || []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              <option value="__none">Nobody (remove)</option>
+            </select>
+            <button className="inv-btn primary" disabled={!picked.length || !who || !!busy} onClick={assign}>{busy === 'assign' ? 'Saving…' : `Assign (${picked.length})`}</button>
             <input className="ic-nc-note" value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional): why" />
             <button className="inv-btn" disabled={!picked.length || !!busy} onClick={() => decide('skip', picked)}>{busy === 'skip' ? 'Saving…' : `Skip (${picked.length})`}</button>
             {!confirmZero
@@ -469,7 +498,7 @@ function NotCountedPanel({ token, count, onChanged }) {
           {items.map(it => view === '' ? (
             <label key={it.upc} className={`ic-nc-row ${sel[it.upc] ? 'on' : ''}`}>
               <input type="checkbox" checked={!!sel[it.upc]} onChange={e => setSel(s => ({ ...s, [it.upc]: e.target.checked }))} />
-              <div className="ic-nc-main"><b>{it.description}</b><span>{it.upc} · {it.department || 'No department'}{it.locations ? ` · ${it.locations}` : ''}</span></div>
+              <div className="ic-nc-main"><b>{it.description}</b><span>{it.upc} · {it.department || 'No department'}{it.locations ? ` · ${it.locations}` : ''}</span>{it.assignee && <span className="ic-pill ic-blue">Assigned: {it.assignee}</span>}</div>
               <div className="ic-nc-side"><b>{n3(it.qoh)}</b><small>in POS</small></div>
             </label>
           ) : (
@@ -597,7 +626,7 @@ function CountView({ token, countId, onBack }) {
           {views.map(([id, label]) => <button key={id} className={view === id ? 'on' : ''} onClick={() => go(id)}>{label}</button>)}
         </div>
       )}
-      {c && view === 'scan' && <ScanPanel token={token} count={c} mine={data.mine} onSaved={load} />}
+      {c && view === 'scan' && <ScanPanel token={token} count={c} mine={data.mine} assigned={data.assigned} onSaved={load} />}
       {c && view === 'results' && <ResultsPanel token={token} count={c} data={data} status={status} setStatus={setStatus} search={search} setSearch={setSearch} reload={load} />}
       {c && view === 'pos' && <PosPanel token={token} count={c} data={data} status={status} setStatus={setStatus} search={search} setSearch={setSearch} reload={load} />}
       {c && view === 'poslog' && <PosLogPanel token={token} />}

@@ -9,7 +9,7 @@ import { formatQuantity } from '../format.js'
 import {
   fetchCreditMemos, saveCreditMemo, updateCreditMemo, API_BASE, sendCreditMemoEmail, fetchCreditMemoEmails,
   fetchVouchers, fetchVoucher, fetchVoucherPrintData, saveVoucher, saveVoucherLayout, updateVoucher, voidVoucher, redeemVoucher,
-  fetchVoucherReports, fetchVoucherOrganizationSummary, downloadVoucherReportsCsv, viewVoucherReceipt,
+  fetchVoucherSales, fetchVoucherSale, linkVoucherSale, fetchVoucherReports, downloadVoucherReportsCsv, viewVoucherReceipt,
   fetchInventoryVendors, fetchInventoryProducts,
   fetchReceivingInvoices, fetchReceivingInvoice, fetchCreditMemoDrafts, fetchCreditMemoDraft, saveCreditMemoDraft, deleteCreditMemoDraft,
   fetchWastageEntries, updateWastageEntryVendor, updateWastageEntryReceiving, updateWastageEntryDecision, fetchWastageEntryPhotos, fetchCreditMemoEvidencePhotos,
@@ -25,6 +25,8 @@ import { loadLayoutImages } from '../voucherImages.js'
 import { rasterizeCustomText } from '../voucherText.js'
 import VoucherCustomizeModal from './VoucherCustomizer.jsx'
 import DailyReturnImportModal from './DailyReturnImportModal.jsx'
+import PriceFlag from './PriceFlag.jsx'
+import { BrandedReceipt } from './ReceiptsTab.jsx'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -853,7 +855,7 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
   // tab) — sent along on save so the backend can mark them CREDITED. Never
   // written anywhere until the memo actually saves; an abandoned draft
   // leaves the source Daily Return items untouched/AVAILABLE.
-  const [dailyReturnIds]            = useState(prefill?.dailyReturnIds || [])
+  const [prefillReturnIds]          = useState(prefill?.dailyReturnIds || [])
   const [saving, setSaving]         = useState(false)
   const [error, setError]           = useState('')
   const [photoWarning, setPhotoWarning] = useState('')
@@ -997,6 +999,8 @@ function VendorCreditForm({ config, dept, session, onSaved, prefill }) {
 
   const filledItems = items.filter(i => i.description.trim())
   const grandTotal  = useMemo(() => calcGrand(items), [items])
+  // Only Daily Return items still on the memo: a removed line must not be marked credited.
+  const dailyReturnIds = prefillReturnIds.filter(id => filledItems.some(i => String(i._returnId) === String(id)))
 
   // Vendor contact snapshot (contact_name/phone/email) for the "Credit
   // Request" PDF's mirror block — the backend only persists vendor_id/
@@ -1553,23 +1557,28 @@ function DailyReturnVendorPicker({ row, posVendors, vendorsLoading, vendorsError
 
 // Rows imported from the historical Daily Return Excel carry the sheet's own
 // Cost Price in unit_price — that is the cost recorded at the time, so it is
-// used ahead of today's Inventory cost. Native rows never use unit_price here.
+// used ahead of today's Inventory cost. On native rows the saved cost only fills the gap
+// when Inventory has none.
 function dailyReturnInvoiceNumber(row) {
   if (row.import_details) return (row.import_details.invoice || '').trim()
   return (row.receiving_source?.invoice_number || '').trim()
 }
+
+// Staff picked or typed this cost on the Daily Return.
+const chosenCost = row => (Number(row.chosen_cost) > 0 ? Number(row.chosen_cost) : null)
 
 function importedSheetCost(row) {
   return row.import_details && Number(row.unit_price) > 0 ? Number(row.unit_price) : null
 }
 
 function dailyReturnUnitCost(row, manualCosts) {
+  if (chosenCost(row) !== null) return chosenCost(row)
   const sheetCost = importedSheetCost(row)
   if (sheetCost !== null) return sheetCost
   if (row.inventory_cost_status === 'FOUND' && Number(row.inventory_cost_per_unit) > 0) {
     return Number(row.inventory_cost_per_unit)
   }
-  const manual = Number(manualCosts[row.id])
+  const manual = Number(manualCosts[row.id] ?? row.unit_price)
   return Number.isFinite(manual) && manual > 0 ? manual : null
 }
 
@@ -1579,6 +1588,14 @@ function dailyReturnLineTotal(row, manualCosts) {
 }
 
 function DailyReturnCostCell({ row, manualCosts, onManualCostChange }) {
+  if (chosenCost(row) !== null) {
+    return (
+      <div className="cm-dr-cost-found">
+        <strong>{dailyReturnMoney(chosenCost(row))}</strong>
+        <PriceFlag row={row} />
+      </div>
+    )
+  }
   const sheetCost = importedSheetCost(row)
   if (sheetCost !== null) {
     return (
@@ -1613,7 +1630,7 @@ function DailyReturnCostCell({ row, manualCosts, onManualCostChange }) {
         min="0.01"
         step="0.01"
         inputMode="decimal"
-        value={manualCosts[row.id] ?? ''}
+        value={manualCosts[row.id] ?? (Number(row.unit_price) > 0 ? Number(row.unit_price) : '')}
         onChange={e => onManualCostChange(row.id, e.target.value)}
         placeholder="0.00"
         aria-label={`Manual unit cost for ${row.item_name}`}
@@ -4355,7 +4372,10 @@ export function bulkVoucherRecipientLimitError(count) {
 }
 
 function BulkVoucherForm({ config, dept, session, onSaved }) {
-  const [recipientText, setRecipientText] = useState('')
+  const nextId = useRef(1)
+  const newRow = (name = '', ref = '') => ({ id: nextId.current++, name, ref })
+  const [rows, setRows] = useState(() => [newRow(), newRow(), newRow()])
+  const [focusId, setFocusId] = useState(null)
   const [organizationName, setOrganizationName] = useState('')
   const [sponsorName, setSponsorName] = useState('')
   const [programName, setProgramName] = useState('')
@@ -4369,62 +4389,93 @@ function BulkVoucherForm({ config, dept, session, onSaved }) {
   const [expirationDate, setExpirationDate] = useState('')
   const [cashierInstructions, setCashierInstructions] = useState('')
   const [layout, setLayout] = useState(defaultVoucherLayout)
-  const [reviewRows, setReviewRows] = useState([])
+  const [existing, setExisting] = useState(null) // ids already holding a voucher; null = not reviewed yet
   const [reviewing, setReviewing] = useState(false)
   const [creating, setCreating] = useState(false)
   const [message, setMessage] = useState('')
 
+  // Filled rows; a row repeating an earlier name + reference is skipped.
+  const seen = new Set()
+  const filled = []
+  const repeated = new Set()
+  for (const row of rows) {
+    const name = row.name.trim(), ref = row.ref.trim()
+    if (!name && !ref) continue
+    const key = `${name.toLowerCase()}|${ref.toLowerCase()}`
+    if (seen.has(key)) repeated.add(row.id)
+    else { seen.add(key); filled.push({ ...row, name, ref }) }
+  }
+  const amountNumber = parseFloat(amount)
+  const total = !noFixedLimit && amountNumber > 0 ? amountNumber * filled.length : null
+  const countLabel = `${filled.length} voucher${filled.length === 1 ? '' : 's'}`
+
+  function changeRows(next) { setRows(next); setExisting(null); setMessage('') }
+  const setCell = (id, field, value) => changeRows(rows.map(r => (r.id === id ? { ...r, [field]: value } : r)))
+  function addRow() {
+    const row = newRow()
+    changeRows([...rows, row])
+    setFocusId(row.id)
+  }
+  // A list copied from Excel (name + reference columns) or typed one per line fills the rows from here down.
+  function pasteList(event, index) {
+    const text = event.clipboardData.getData('text')
+    if (!/[\n\t]/.test(text.trim())) return
+    event.preventDefault()
+    const pasted = parseBulkVoucherRecipients(text.replace(/\t/g, '|')).map(p => newRow(p.recipient_name, p.recipient_reference_number))
+    const after = rows.slice(index + 1).filter(r => r.name.trim() || r.ref.trim())
+    changeRows([...rows.slice(0, index), ...pasted, ...after])
+  }
+  const cell = (row, index, field, placeholder) => (
+    <input className="form-input" value={row[field]} placeholder={index === 0 ? placeholder : ''} autoFocus={field === 'name' && row.id === focusId}
+      onChange={e => setCell(row.id, field, e.target.value)} onPaste={e => pasteList(e, index)}
+      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addRow() } }} />
+  )
+  const columns = [
+    { id: 'n', label: '#', width: 56, render: (row, index) => index + 1 },
+    { id: 'name', label: 'Recipient name', render: (row, index) => cell(row, index, 'name', 'e.g. Tulin Yurekgir') },
+    { id: 'ref', label: 'Reference (optional)', render: (row, index) => cell(row, index, 'ref', 'e.g. HCC-1004') },
+    {
+      id: 'note', label: '', width: 190,
+      render: row => (repeated.has(row.id) ? <span className="cm-limit-badge">Repeated, skipped</span>
+        : existing?.has(row.id) ? <span className="cm-limit-badge">Already has a voucher</span> : null),
+    },
+    { id: 'remove', label: '', width: 60, render: row => <button type="button" className="btn btn-ghost" aria-label="Remove row" disabled={rows.length === 1} onClick={() => changeRows(rows.filter(r => r.id !== row.id))}>×</button> },
+  ]
+
   async function review() {
     setMessage('')
-    const parsed = parseBulkVoucherRecipients(recipientText)
-    if (!parsed.length) { setMessage('Enter at least one recipient.'); return }
-    const limitError = bulkVoucherRecipientLimitError(parsed.length)
-    if (limitError) {
-      setReviewRows([])
-      setMessage(limitError)
-      return
-    }
+    if (!filled.length) { setMessage('Enter at least one recipient.'); return }
+    const limitError = bulkVoucherRecipientLimitError(filled.length)
+    if (limitError) { setMessage(limitError); return }
+    if (!noFixedLimit && !(amountNumber > 0)) { setMessage('Enter an amount greater than $0, or tick No Fixed Limit.'); return }
     setReviewing(true)
     try {
-      const keys = new Map()
-      const rows = await Promise.all(parsed.map(async row => {
-        const valid = Boolean(row.recipient_name || row.recipient_reference_number)
-        const key = `${row.recipient_name.toLowerCase()}|${row.recipient_reference_number.toLowerCase()}`
-        const duplicateInBatch = keys.has(key)
-        keys.set(key, true)
-        let duplicateExisting = false
-        if (valid) {
-          const q = row.recipient_reference_number || row.recipient_name
-          const matches = await fetchVouchers(session?.token, { q })
-          duplicateExisting = matches.some(v =>
-            (row.recipient_reference_number && v.recipient_reference_number?.toLowerCase() === row.recipient_reference_number.toLowerCase()) ||
-            (row.recipient_name && v.recipient_name?.toLowerCase() === row.recipient_name.toLowerCase())
-          )
-        }
-        return { ...row, valid, duplicateInBatch, duplicateExisting }
+      const found = new Set()
+      await Promise.all(filled.map(async row => {
+        const matches = await fetchVouchers(session?.token, { q: row.ref || row.name })
+        if (matches.some(v =>
+          (row.ref && v.recipient_reference_number?.toLowerCase() === row.ref.toLowerCase()) ||
+          (row.name && v.recipient_name?.toLowerCase() === row.name.toLowerCase())
+        )) found.add(row.id)
       }))
-      setReviewRows(rows)
+      setExisting(found)
     } catch {
-      setReviewRows([])
-      setMessage('Could not review this batch. Please try again.')
+      setMessage('Could not check this list. Please try again.')
     } finally {
       setReviewing(false)
     }
   }
 
   async function createAll() {
-    const validRows = reviewRows.filter(row => row.valid && !row.duplicateInBatch)
-    const amountNumber = parseFloat(amount)
-    if (!noFixedLimit && (!Number.isFinite(amountNumber) || amountNumber <= 0)) { setMessage('Enter a shared amount greater than $0, or select No Fixed Limit.'); return }
-    if (!validRows.length) { setMessage('There are no valid, non-duplicate rows to create.'); return }
     setCreating(true); setMessage('')
-    let created = 0
+    const made = new Set()
     const failures = []
     try {
-      for (const row of validRows) {
+      for (const row of filled) {
+        const label = row.name || row.ref
         const payload = {
-          recipient_name: row.recipient_name || null,
-          recipient_reference_number: row.recipient_reference_number || null,
+          recipient_name: row.name || null,
+          recipient_reference_number: row.ref || null,
           recipient_phone: null,
           organization_name: organizationName.trim() || null,
           sponsor_name: sponsorName.trim() || null,
@@ -4445,52 +4496,241 @@ function BulkVoucherForm({ config, dept, session, onSaved }) {
         }
         try {
           const result = await saveVoucher(session?.token, payload)
-          if (!result.ok) { failures.push(`Row ${row.row}: ${result.error || 'creation failed'}`); continue }
-          created++
+          if (!result.ok) { failures.push(`${label}: ${result.error || 'creation failed'}`); continue }
+          made.add(row.id)
           const confirmed = await fetchVoucherPrintData(session?.token, result.id)
           if (confirmed.ok && confirmed.voucher_number) await buildVoucherPDF(confirmed, config, confirmed.layout ? sanitizeVoucherLayout(confirmed.layout) : layout, { token: session?.token })
-          else failures.push(`Row ${row.row}: created, but PDF could not be loaded`)
+          else failures.push(`${label}: created, but PDF could not be loaded`)
         } catch {
-          failures.push(`Row ${row.row}: creation or PDF download failed`)
+          failures.push(`${label}: creation or PDF download failed`)
         }
       }
-      setMessage(`${created} voucher${created === 1 ? '' : 's'} created.${failures.length ? ` ${failures.join(' ')}` : ''}`)
-      if (created && !failures.length) onSaved()
+      // Created rows leave the list, so pressing again cannot make them twice.
+      const left = rows.filter(r => !made.has(r.id))
+      setRows(left.length ? left : [newRow()])
+      setExisting(null)
+      setMessage(`${made.size} voucher${made.size === 1 ? '' : 's'} created.${failures.length ? ` ${failures.join('. ')}` : ''}`)
+      if (made.size && !failures.length) onSaved()
     } finally {
       setCreating(false)
     }
   }
 
-  const firstRecipient = parseBulkVoucherRecipients(recipientText)[0]
+  const first = filled[0]
+  const edit = setter => e => { setter(e.target.value); setExisting(null) }
 
   return <div className="form-card po-card">
     <div className="form-title">Bulk Voucher Creation</div>
-    <div className="form-sub">One recipient per line: Name, Reference, or Name | Reference. Maximum 100 rows per batch.</div>
-    <div className="form-group" style={{ marginTop: 14 }}><label className="form-label">Recipients</label><textarea className="form-textarea" style={{ minHeight: 140 }} value={recipientText} onChange={e => { setRecipientText(e.target.value); setReviewRows([]) }} placeholder={'Tulin Yurekgir\nHCC-1025\nSr. Chahama | HCC-1004'} /></div>
-    <div className="form-row">
+    <div className="form-sub">Type one person per row, or paste a list from Excel into the first box. Up to 100 at a time.</div>
+
+    <div className="form-row" style={{ marginTop: 14 }}>
+      <div className="form-group"><label className="form-label">Amount each</label><input type="number" min="0" step="0.01" className="form-input" disabled={noFixedLimit} value={amount} onChange={edit(setAmount)} /><label className="form-label-hint"><input type="checkbox" checked={noFixedLimit} onChange={e => { setNoFixedLimit(e.target.checked); setExisting(null) }} /> No Fixed Limit</label></div>
+      <div className="form-group"><label className="form-label">Expires</label><input type="date" className="form-input" min={issueDate} value={expirationDate} onChange={e => setExpirationDate(e.target.value)} /></div>
       <div className="form-group"><label className="form-label">Organization</label><input className="form-input" value={organizationName} onChange={e => setOrganizationName(e.target.value)} /></div>
-      <div className="form-group"><label className="form-label">Sponsor</label><input className="form-input" value={sponsorName} onChange={e => setSponsorName(e.target.value)} /></div>
-      <div className="form-group"><label className="form-label">Program</label><input className="form-input" value={programName} onChange={e => setProgramName(e.target.value)} /></div>
-      <div className="form-group"><label className="form-label">POS Account</label><input className="form-input" value={posAccountName} onChange={e => setPosAccountName(e.target.value)} /></div>
     </div>
-    <div className="form-row">
-      <div className="form-group"><label className="form-label">Amount</label><input type="number" min="0" step="0.01" className="form-input" disabled={noFixedLimit} value={amount} onChange={e => setAmount(e.target.value)} /><label className="form-label-hint"><input type="checkbox" checked={noFixedLimit} onChange={e => setNoFixedLimit(e.target.checked)} /> No Fixed Limit</label></div>
-      <div className="form-group"><label className="form-label">Redemption Mode</label><select className="form-select" value={redemptionMode} onChange={e => setRedemptionMode(e.target.value)}><option value="single_use">Single use</option><option value="stored_balance">Stored balance</option></select></div>
-      <div className="form-group"><label className="form-label">Restriction</label><select className="form-select" value={purchaseRestriction} onChange={e => setPurchaseRestriction(e.target.value)}><option value="unrestricted">Unrestricted</option><option value="groceries">Groceries only</option><option value="meat">Meat only</option><option value="custom">Custom</option></select>{purchaseRestriction === 'custom' && <input className="form-input" value={restrictionNote} onChange={e => setRestrictionNote(e.target.value)} placeholder="Restriction details" />}</div>
-      <div className="form-group"><label className="form-label">Issue / Expiration</label><input type="date" className="form-input" value={issueDate} onChange={e => setIssueDate(e.target.value)} /><input type="date" className="form-input" min={issueDate} value={expirationDate} onChange={e => setExpirationDate(e.target.value)} /></div>
+
+    <DataTable columns={columns} rows={rows} rowKey="id" minWidth={640} />
+    <button type="button" className="btn btn-ghost" style={{ marginTop: 8 }} onClick={addRow}>+ Add row</button>
+
+    <details className="cm-bulk-more">
+      <summary>More options: sponsor, program, restriction, design…</summary>
+      <div className="form-row">
+        <div className="form-group"><label className="form-label">Sponsor</label><input className="form-input" value={sponsorName} onChange={e => setSponsorName(e.target.value)} /></div>
+        <div className="form-group"><label className="form-label">Program</label><input className="form-input" value={programName} onChange={e => setProgramName(e.target.value)} /></div>
+        <div className="form-group"><label className="form-label">POS Account</label><input className="form-input" value={posAccountName} onChange={e => setPosAccountName(e.target.value)} /></div>
+      </div>
+      <div className="form-row">
+        <div className="form-group"><label className="form-label">Redemption Mode</label><select className="form-select" value={redemptionMode} onChange={e => setRedemptionMode(e.target.value)}><option value="single_use">Single use</option><option value="stored_balance">Stored balance</option></select></div>
+        <div className="form-group"><label className="form-label">Restriction</label><select className="form-select" value={purchaseRestriction} onChange={e => setPurchaseRestriction(e.target.value)}><option value="unrestricted">Unrestricted</option><option value="groceries">Groceries only</option><option value="meat">Meat only</option><option value="custom">Custom</option></select>{purchaseRestriction === 'custom' && <input className="form-input" value={restrictionNote} onChange={e => setRestrictionNote(e.target.value)} placeholder="Restriction details" />}</div>
+        <div className="form-group"><label className="form-label">Issue date</label><input type="date" className="form-input" value={issueDate} onChange={e => setIssueDate(e.target.value)} /></div>
+      </div>
+      <div className="form-group"><label className="form-label">Cashier Instructions</label><textarea className="form-textarea" value={cashierInstructions} onChange={e => setCashierInstructions(e.target.value)} /></div>
+      <CustomizeVoucherControl
+        layout={layout} onChange={setLayout} config={config} token={session?.token}
+        subtitle="One design applied to every voucher in this batch (each can be changed individually later from Voucher History). Preview shows the first recipient."
+        previewFields={{ recipientName: first?.name || '', recipientReferenceNumber: first?.ref || '', organizationName: organizationName.trim(), amount, noFixedLimit, purchaseRestriction, restrictionNote: restrictionNote.trim(), issueDate, expirationDate }}
+      />
+    </details>
+
+    <div className="cm-bulk-foot">
+      <strong>{countLabel}{total !== null ? ` · $${total.toFixed(2)} total` : ''}</strong>
+      {existing === null
+        ? <button type="button" className="btn btn-primary" onClick={review} disabled={reviewing || creating || !filled.length}>{reviewing ? 'Checking…' : 'Check list'}</button>
+        : <button type="button" className="btn btn-primary" onClick={createAll} disabled={creating}>{creating ? 'Creating vouchers…' : `Create ${countLabel} & PDFs`}</button>}
     </div>
-    <div className="form-group"><label className="form-label">Cashier Instructions</label><textarea className="form-textarea" value={cashierInstructions} onChange={e => setCashierInstructions(e.target.value)} /></div>
-    <CustomizeVoucherControl
-      layout={layout} onChange={setLayout} config={config} token={session?.token}
-      subtitle="One design applied to every voucher in this batch (each can be changed individually later from Voucher History). Preview shows the first recipient."
-      previewFields={{ recipientName: firstRecipient?.recipient_name || '', recipientReferenceNumber: firstRecipient?.recipient_reference_number || '', organizationName: organizationName.trim(), amount, noFixedLimit, purchaseRestriction, restrictionNote: restrictionNote.trim(), issueDate, expirationDate }}
-    />
-    <button type="button" className="btn btn-primary" onClick={review} disabled={reviewing || creating}>{reviewing ? 'Checking...' : 'Review Batch'}</button>
+    {existing !== null && <div className="form-label-hint">{existing.size ? `${existing.size} of these people already have a voucher (marked above). Remove them if that is a mistake.` : 'Checked: nobody on this list has a voucher yet.'}</div>}
     {message && <div className="form-error" style={{ marginTop: 12 }}>{message}</div>}
-    {reviewRows.length > 0 && <div className="form-label-hint" style={{ marginTop: 12 }}>Parsed recipients: {reviewRows.length}</div>}
-    {reviewRows.length > 0 && <div className="cm-report-scroll" style={{ marginTop: 16 }}><table className="cm-org-report-table"><thead><tr><th>Recipient Name</th><th>Reference</th><th>Organization</th><th>Duplicate Status</th><th>Validation</th></tr></thead><tbody>{reviewRows.map(row => <tr key={row.row}><td>{row.recipient_name || 'Not Provided'}</td><td>{row.recipient_reference_number || '—'}</td><td>{organizationName || '—'}</td><td>{row.duplicateInBatch ? 'Duplicate in batch' : row.duplicateExisting ? 'Existing match found' : 'No duplicate found'}</td><td>{row.valid ? 'Valid' : 'Missing identifier'}</td></tr>)}</tbody></table></div>}
-    {reviewRows.length > 0 && <button type="button" className="btn btn-primary" style={{ marginTop: 14 }} onClick={createAll} disabled={creating || reviewRows.every(row => !row.valid || row.duplicateInBatch)}>{creating ? 'Creating vouchers...' : 'Create Reviewed Vouchers & PDFs'}</button>}
   </div>
+}
+
+// ─── The register sale behind a redemption ──────────────────────────────────────
+// A sale picked from the list is stored as its short receipt number (8 letters/digits);
+// numbers typed by hand stay plain text.
+const isSaleCode = value => /^[0-9A-F]{8}$/i.test(value || '')
+
+function ReceiptNumbers({ value, onOpen }) {
+  if (!value) return '—'
+  return value.split(', ').map((number, i) => (
+    <Fragment key={number}>
+      {i > 0 && ', '}
+      {isSaleCode(number) ? <button type="button" className="cm-link" title="Open this sale" onClick={() => onOpen(number)}>{number}</button> : number}
+    </Fragment>
+  ))
+}
+
+function SaleReceiptModal({ token, code, onClose }) {
+  const [sale, setSale] = useState(null)
+  const frameRef = useRef(null)
+  useEffect(() => { fetchVoucherSale(token, code).then(setSale) }, [token, code])
+  return createPortal(
+    <div className="cm-modal-overlay">
+      <div className="cm-modal-box">
+        <div className="cm-modal-header">
+          <strong>Sale {code.toUpperCase()}</strong>
+          <button type="button" className="cm-modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="cm-modal-body">
+          {sale === null ? <div className="cm-balance-hint">Loading…</div>
+            : !sale.ok ? <div className="form-error">{sale.error || 'Could not open this sale.'}</div>
+            : sale.html ? <BrandedReceipt html={sale.html} frameRef={frameRef} />
+            : <div className="cm-balance-hint">{sale.warning || 'The printed receipt is not available yet.'} Sale total ${Number(sale.total).toFixed(2)}.</div>}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+// Register sales with the entered total; the time tells which one it was.
+function SalePicker({ token, total, picked, onPick, initialDate }) {
+  const [date, setDate] = useState(initialDate || todayValue())
+  const [data, setData] = useState(null)
+
+  async function load(fresh) {
+    setData(null)
+    setData(await fetchVoucherSales(token, date, fresh))
+  }
+  useEffect(() => { load(false) }, [token, date]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const time = sale => new Date(sale.receipt_at.replace(' ', 'T')).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  if (picked) {
+    return (
+      <div className="cm-sale cm-sale-picked">
+        <strong>✓ ${picked.total.toFixed(2)}</strong>
+        <span>{time(picked)} · {picked.employee_name || 'Unknown cashier'} · Receipt {picked.code}</span>
+        <button type="button" className="cm-link" onClick={() => onPick(null)}>Change</button>
+      </div>
+    )
+  }
+  const wanted = Math.round((parseFloat(total) || 0) * 100)
+  const shown = (data?.items || []).filter(sale => !wanted || Math.round(sale.total * 100) === wanted)
+  return (
+    <div>
+      <div className="cm-sale-bar">
+        <input type="date" className="form-input" value={date} max={todayValue()} onChange={e => setDate(e.target.value || todayValue())} aria-label="Sale date" />
+        <button type="button" className="btn btn-ghost" onClick={() => load(true)}>↻ Newest sales</button>
+      </div>
+      {data?.warning && <div className="form-label-hint">{data.warning}</div>}
+      <div className="cm-sale-list">
+        {data === null ? <div className="cm-balance-hint">Looking for the sale…</div>
+          : !data.ok ? <div className="form-error">{data.error || 'Could not load sales.'}</div>
+          : shown.length === 0 ? <div className="cm-balance-hint">{wanted ? 'No sale with this total on this day. You can still redeem and link it later.' : 'No sales found for this day.'}</div>
+          : shown.map(sale => (
+            <button type="button" key={sale.id} className="cm-sale" onClick={() => onPick(sale)}>
+              <strong>{time(sale)}</strong>
+              <span>${sale.total.toFixed(2)} · {[sale.employee_name, sale.customer_name, sale.tenders.map(t => t.name).join(' + ')].filter(Boolean).join(' · ')}</span>
+              {sale.used_on && <small>Already on voucher {sale.used_on}</small>}
+            </button>
+          ))}
+      </div>
+    </div>
+  )
+}
+
+// Phone photos are often over the 5MB limit, so large ones are scaled down before upload.
+async function shrinkPhoto(file) {
+  if (file.size <= 1.5 * 1024 * 1024) return file
+  try {
+    const image = await createImageBitmap(file)
+    const scale = Math.min(1, 1800 / Math.max(image.width, image.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(image.width * scale)
+    canvas.height = Math.round(image.height * scale)
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+    return blob ? new File([blob], 'receipt.jpg', { type: 'image/jpeg' }) : file
+  } catch { return file }
+}
+
+function ReceiptPhotoInput({ file, onChange }) {
+  const [preview, setPreview] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!file) { setPreview(''); return }
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+
+  async function take(picked) {
+    if (!picked) return
+    if (!/^image\/(jpeg|png|webp)$/.test(picked.type)) { setError('Use a JPG, PNG or WEBP photo.'); return }
+    const small = await shrinkPhoto(picked)
+    if (small.size > 5 * 1024 * 1024) { setError('That photo is over 5MB.'); return }
+    setError('')
+    onChange(small)
+  }
+
+  return (
+    <div>
+      {preview ? (
+        <div className="cm-photo">
+          <img src={preview} alt="Receipt" />
+          <button type="button" className="cm-link" onClick={() => onChange(null)}>Remove photo</button>
+        </div>
+      ) : (
+        <label className="cm-photo-drop" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); take(e.dataTransfer.files?.[0]) }}>
+          <span aria-hidden="true">📷</span>
+          <strong>Take or choose a photo</strong>
+          <small>or drag it here</small>
+          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => { take(e.target.files?.[0]); e.target.value = '' }} />
+        </label>
+      )}
+      {error && <div className="form-error">{error}</div>}
+    </div>
+  )
+}
+
+// Ties a redemption to its register sale after the fact.
+function LinkSaleModal({ token, redemption, onClose, onLinked }) {
+  const [error, setError] = useState('')
+  const [shared, setShared] = useState(null) // a sale another voucher already used, waiting for a yes
+  const day = new Date(redemption.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
+
+  async function link(sale, allowShared) {
+    setError('')
+    const result = await linkVoucherSale(token, redemption.id, sale.code, allowShared)
+    if (result.ok) { onLinked(); return }
+    setShared(result.code === 'receipt_used_other_voucher' ? sale : null)
+    setError(result.error || 'Could not link this sale.')
+  }
+
+  return createPortal(
+    <div className="cm-modal-overlay">
+      <div className="cm-modal-box">
+        <div className="cm-modal-header">
+          <strong>Link the sale</strong>
+          <button type="button" className="cm-modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="cm-modal-body">
+          <SalePicker token={token} total={redemption.transaction_total} initialDate={day} picked={null} onPick={sale => sale && link(sale, false)} />
+          {error && <div className="form-error">{error}</div>}
+          {shared && <button type="button" className="btn btn-ghost" onClick={() => link(shared, true)}>Yes, one sale used both vouchers</button>}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
 }
 
 // ─── Redeem Voucher Modal ───────────────────────────────────────────────────────
@@ -4536,7 +4776,7 @@ function newRedeemRequestKey() {
   return `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
 }
 
-function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, submitting, serverError, sharedMatches, onReceiptEdited }) {
+function RedeemVoucherModal({ token, voucher, cashierDisplayName, onConfirm, onCancel, submitting, serverError, sharedMatches, onReceiptEdited }) {
   const hasFixedAmount = voucher.original_amount !== null && voucher.original_amount !== undefined
   const remaining = hasFixedAmount ? parseFloat(voucher.remaining_balance ?? voucher.original_amount) : null
   const isSingleUse = voucher.redemption_mode === 'single_use'
@@ -4548,6 +4788,9 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
   const checksDone = checks.number && checks.recipient && (!needsAccount || checks.account)
   const [confirmShared, setConfirmShared] = useState(false)
   const [posReceipt, setPosReceipt] = useState('')
+  const [pickedSale, setPickedSale] = useState(null)
+  const [typeNumber, setTypeNumber] = useState(false)
+  const hasTotal = (totalValue) => (parseFloat(totalValue) || 0) > 0
   const [amount, setAmount] = useState(hasFixedAmount ? String(remaining) : '')
   const [transactionTotal, setTransactionTotal] = useState('')
   const [note, setNote] = useState('')
@@ -4556,11 +4799,28 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
 
   const amountNum = parseFloat(amount) || 0
   const exceedsBalance = hasFixedAmount && amountNum > remaining
+  const exceedsSale = hasTotal(transactionTotal) && amountNum > parseFloat(transactionTotal) + 0.004
   const forfeitedAmount = hasFixedAmount ? Math.max(0, remaining - amountNum) : 0
   // Single-use vouchers close after ANY successful redemption — any unused
   // balance is forfeited, not carried forward. Require explicit confirmation
   // before allowing a partial redemption to go through.
   const isPartialForfeit = isSingleUse && hasFixedAmount && amountNum > 0 && !exceedsBalance && forfeitedAmount > 0.004
+
+  const amountFor = total => (hasFixedAmount ? Math.min(total, remaining) : total).toFixed(2)
+
+  function pickSale(sale) {
+    setPickedSale(sale)
+    setPosReceipt(sale ? sale.code : '')
+    if (sale) { setTransactionTotal(sale.total.toFixed(2)); handleAmountChange(amountFor(sale.total)) }
+    setConfirmShared(false)
+    onReceiptEdited?.()
+  }
+
+  function changeTotal(value) {
+    setTransactionTotal(value)
+    if (pickedSale) pickSale(null)
+    if (hasTotal(value)) handleAmountChange(amountFor(parseFloat(value)))
+  }
 
   function handleAmountChange(val) {
     setAmount(val)
@@ -4593,8 +4853,19 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
           )}
 
           <div className="form-group" style={{ marginTop: 12 }}>
-            <label className="form-label">POS Receipt / Transaction # <span style={{ color: 'var(--danger)' }}>*</span></label>
-            <input className="form-input" value={posReceipt} onChange={e => { setPosReceipt(e.target.value); setConfirmShared(false); onReceiptEdited?.() }} placeholder="e.g. 000482" autoFocus />
+            <label className="form-label">Transaction Total <span style={{ color: 'var(--danger)' }}>*</span></label>
+            <div className="cm-price-wrap">
+              <span className="cm-dollar">$</span>
+              <input className="form-input cm-price-input" type="number" min="0.01" step="0.01" placeholder="0.00" value={transactionTotal} onChange={e => changeTotal(e.target.value)} autoFocus />
+            </div>
+          </div>
+
+          <div className="form-group" style={{ marginTop: 12 }}>
+            <label className="form-label">Sale from the register</label>
+            <SalePicker token={token} total={transactionTotal} picked={pickedSale} onPick={pickSale} />
+            {!pickedSale && (typeNumber
+              ? <input className="form-input" value={posReceipt} onChange={e => { setPosReceipt(e.target.value); setConfirmShared(false); onReceiptEdited?.() }} placeholder="Receipt # (optional)" />
+              : <button type="button" className="cm-link" onClick={() => setTypeNumber(true)}>Type a receipt number (optional)</button>)}
           </div>
 
           <div className="cm-redeem-checks">
@@ -4618,6 +4889,7 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
               />
             </div>
             {exceedsBalance && <div className="cm-balance-hint" style={{ color: 'var(--danger)' }}>Exceeds available balance</div>}
+            {exceedsSale && <div className="cm-balance-hint" style={{ color: 'var(--danger)' }}>More than the transaction total</div>}
           </div>
 
           {isPartialForfeit && (
@@ -4634,21 +4906,13 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
           )}
 
           <div className="form-group" style={{ marginTop: 12 }}>
-            <label className="form-label">Transaction Total (optional)</label>
-            <div className="cm-price-wrap">
-              <span className="cm-dollar">$</span>
-              <input className="form-input cm-price-input" type="number" min="0" step="0.01" placeholder="0.00" value={transactionTotal} onChange={e => setTransactionTotal(e.target.value)} />
-            </div>
-          </div>
-
-          <div className="form-group" style={{ marginTop: 12 }}>
             <label className="form-label">Note (optional)</label>
             <input className="form-input" value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Applied to groceries" />
           </div>
 
           <div className="form-group" style={{ marginTop: 12 }}>
-            <label className="form-label">Receipt Photo (optional) <span className="form-label-hint">JPG, PNG, or WEBP — up to 5MB</span></label>
-            <input className="cm-file-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setReceipt(e.target.files?.[0] || null)} />
+            <label className="form-label">Receipt Photo (optional)</label>
+            <ReceiptPhotoInput file={receipt} onChange={setReceipt} />
           </div>
 
           {serverError && <div className="form-error cm-redeem-error">{serverError}</div>}
@@ -4677,7 +4941,7 @@ function RedeemVoucherModal({ voucher, cashierDisplayName, onConfirm, onCancel, 
             type="button"
             className="btn btn-primary"
             style={{ background: '#059669', borderColor: '#059669' }}
-            disabled={submitting || !checksDone || !posReceipt.trim() || amountNum <= 0 || exceedsBalance || (isPartialForfeit && !confirmForfeit) || (sharedMatches?.length > 0 && !confirmShared)}
+            disabled={submitting || !checksDone || !hasTotal(transactionTotal) || amountNum <= 0 || exceedsBalance || exceedsSale || (isPartialForfeit && !confirmForfeit) || (sharedMatches?.length > 0 && !confirmShared)}
             onClick={() => onConfirm({ pos_receipt_number: posReceipt.trim(), amount: amountNum, transaction_total: transactionTotal || undefined, note: note.trim(), receipt, request_key: requestKey.current, allow_shared_receipt: sharedMatches?.length > 0 && confirmShared })}
           >
             {submitting ? 'Redeeming...' : `Redeem $${amountNum ? amountNum.toFixed(2) : '0.00'}`}
@@ -4697,7 +4961,7 @@ const VOUCHER_REDEEM_STEPS = [
   'Ring the approved items in the POS.',
   'Charge the stated in-store account.',
   'Complete the POS transaction.',
-  'Enter the POS receipt number and final charged amount below.',
+  'Enter the sale total, then tap the matching sale by its time.',
   'Redeem the voucher in the IFM App.',
 ]
 
@@ -4867,6 +5131,7 @@ function VoucherVerifyRedeem({ session, access }) {
 
       {redeemTarget && (
         <RedeemVoucherModal
+          token={session?.token}
           voucher={redeemTarget}
           cashierDisplayName={session?.employee?.displayName || ''}
           submitting={submitting}
@@ -4884,9 +5149,13 @@ function VoucherVerifyRedeem({ session, access }) {
 // ─── Voucher details (redemption history) modal ─────────────────────────────────
 
 function VoucherDetailsModal({ voucherId, session, access, onClose }) {
+  const [saleCode, setSaleCode] = useState('')
   const [voucher, setVoucher] = useState(null)
   const [loading, setLoading] = useState(true)
   const [receiptLoadingId, setReceiptLoadingId] = useState(null)
+  const [linking, setLinking] = useState(null)
+  const [version, setVersion] = useState(0)
+  const canLink = access?.has('voucher.redeem') || access?.has('voucher.void') || access?.has('*')
   const canViewReceipts = access?.has('voucher.viewReports') || access?.has('voucher.void') || access?.has('*')
 
   async function handleViewReceipt(redemptionId) {
@@ -4902,7 +5171,7 @@ function VoucherDetailsModal({ voucherId, session, access, onClose }) {
       if (!cancelled) { setVoucher(data); setLoading(false) }
     })
     return () => { cancelled = true }
-  }, [voucherId, session?.token])
+  }, [voucherId, session?.token, version])
 
   return (
     <div className="cm-modal-overlay">
@@ -4933,7 +5202,10 @@ function VoucherDetailsModal({ voucherId, session, access, onClose }) {
                 <div key={r.id} className="cm-redeem-summary" style={{ gridTemplateColumns: '1fr 1fr', marginTop: 8 }}>
                   <div><span>Date</span><strong>{new Date(r.created_at.replace(' ', 'T') + 'Z').toLocaleString('en-US', { timeZone: 'America/New_York' })}</strong></div>
                   <div><span>Cashier</span><strong>{r.cashier_name}</strong></div>
-                  <div><span>POS Receipt #</span><strong>{r.pos_receipt_number}</strong></div>
+                  <div>
+                    <span>POS Receipt #</span><strong><ReceiptNumbers value={r.pos_receipt_number} onOpen={setSaleCode} /></strong>
+                    {canLink && !isSaleCode(r.pos_receipt_number) && <> <button type="button" className="cm-link" onClick={() => setLinking(r)}>Link sale</button></>}
+                  </div>
                   <div><span>Amount</span><strong>${parseFloat(r.amount).toFixed(2)}</strong></div>
                   {r.transaction_total != null && <div><span>Transaction Total</span><strong>${parseFloat(r.transaction_total).toFixed(2)}</strong></div>}
                   {r.note && <div><span>Note</span><strong>{r.note}</strong></div>}
@@ -4954,6 +5226,8 @@ function VoucherDetailsModal({ voucherId, session, access, onClose }) {
           <button type="button" className="btn btn-ghost" onClick={onClose}>Close</button>
         </div>
       </div>
+      {linking && <LinkSaleModal token={session?.token} redemption={linking} onClose={() => setLinking(null)} onLinked={() => { setLinking(null); setVersion(n => n + 1) }} />}
+      {saleCode && <SaleReceiptModal token={session?.token} code={saleCode} onClose={() => setSaleCode('')} />}
     </div>
   )
 }
@@ -5020,7 +5294,11 @@ function RowActionsMenu({ actions, disabled = false, label = 'Actions' }) {
   )
 }
 
+// Redemption times are stored as UTC.
+const redeemedWhen = value => new Date(value.replace(' ', 'T') + 'Z').toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })
+
 function VoucherHistory({ config, session, access }) {
+  const [saleCode, setSaleCode] = useState('')
   const [vouchers, setVouchers] = useState([])
   const [loading, setLoading] = useState(false)
   const [filterStatus, setFilterStatus] = useState('')
@@ -5035,12 +5313,6 @@ function VoucherHistory({ config, session, access }) {
   const [voidReason, setVoidReason] = useState('')
   const [editTarget, setEditTarget] = useState(null)
   const [designTarget, setDesignTarget] = useState(null)
-  const [voucherCols, setVoucherCols] = useState({
-    voucherNumber: true, recipient: true, amount: true, balance: true,
-    restriction: true, mode: true, status: true, expires: true, createdBy: true,
-  })
-  const [voucherColMenu, setVoucherColMenu] = useState(false)
-
   const canRedeem = access.has('voucher.redeem') || access.has('*')
   const canVoid = access.has('voucher.void') || access.has('*')
   const canPermanentDelete = access.has('voucher.permanentDelete') || access.has('*')
@@ -5089,6 +5361,8 @@ function VoucherHistory({ config, session, access }) {
       { label: 'Status', val: v => VOUCHER_STATUS_LABEL[v.status] || v.status || '' },
       { label: 'Expires', val: v => v.expiration_date ? new Date(v.expiration_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—' },
       { label: 'Created By', val: v => v.created_by_name || '—' },
+      { label: 'Redeemed', val: v => (v.redeemed_at ? redeemedWhen(v.redeemed_at) : '') },
+      { label: 'Receipt #', val: v => v.receipt_numbers || '' },
     ]
   }
 
@@ -5125,6 +5399,8 @@ function VoucherHistory({ config, session, access }) {
       { label: 'STATUS', w: 18, val: v => VOUCHER_STATUS_LABEL[v.status] || v.status || '' },
       { label: 'EXPIRES', w: 20, val: v => v.expiration_date ? new Date(v.expiration_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—' },
       { label: 'CREATED BY', w: 22, val: v => v.created_by_name || '—' },
+      { label: 'REDEEMED', w: 22, val: v => (v.redeemed_at ? redeemedWhen(v.redeemed_at).split(',').slice(0, 2).join(',') : '—') },
+      { label: 'RECEIPT #', w: 22, val: v => v.receipt_numbers || '—' },
     ]
     const totalBase = colDefs.reduce((s, c) => s + c.w, 0)
     const scale = usableW / totalBase
@@ -5220,6 +5496,69 @@ function VoucherHistory({ config, session, access }) {
     }
   }
 
+  const fixedAmount = v => v.original_amount !== null && v.original_amount !== undefined
+  const balanceOf = v => parseFloat(v.remaining_balance ?? v.original_amount)
+  const restrictionOf = v => (v.purchase_restriction === 'custom' ? (v.restriction_note || 'Custom') : RESTRICTION_LABEL[v.purchase_restriction])
+  const historyColumns = useTableColumns('voucher-history', [
+    { id: 'voucherNumber', label: 'Voucher #', width: 150, nowrap: true, sortValue: v => v.voucher_number, render: v => <span className="cm-mono">{v.voucher_number}</span> },
+    {
+      id: 'recipient', label: 'Recipient', sortValue: v => v.recipient_name || '',
+      render: v => (
+        <div className="cm-party">
+          <strong>{v.recipient_name || 'Not Provided'}</strong>
+          {v.recipient_reference_number && <small>Ref: {v.recipient_reference_number}</small>}
+          {v.organization_name && <small>{v.organization_name}</small>}
+          {v.match_reason && <small className="cm-match-reason">{v.match_reason}</small>}
+        </div>
+      ),
+    },
+    { id: 'amount', label: 'Amount', align: 'right', width: 130, sortValue: v => (fixedAmount(v) ? parseFloat(v.original_amount) : null), render: v => voucherAmountDisplay(v) },
+    { id: 'balance', label: 'Balance', align: 'right', width: 110, sortValue: v => (fixedAmount(v) ? balanceOf(v) : null), render: v => (fixedAmount(v) ? `$${balanceOf(v).toFixed(2)}` : <span className="cm-limit-badge">No Limit</span>) },
+    { id: 'restriction', label: 'Restriction', width: 125, sortValue: restrictionOf, render: restrictionOf },
+    { id: 'mode', label: 'Mode', width: 120, sortValue: v => v.redemption_mode, render: v => (v.redemption_mode === 'single_use' ? 'Single use' : 'Stored balance') },
+    {
+      id: 'status', label: 'Status', width: 120, sortValue: v => VOUCHER_STATUS_LABEL[v.status] || v.status,
+      render: v => (
+        <span className="cm-status-badge" style={{ background: VOUCHER_STATUS_COLOR[v.status] + '22', color: VOUCHER_STATUS_COLOR[v.status], border: `1px solid ${VOUCHER_STATUS_COLOR[v.status]}44` }}>
+          {VOUCHER_STATUS_LABEL[v.status] || v.status}
+        </span>
+      ),
+    },
+    { id: 'expires', label: 'Expires', width: 125, nowrap: true, sortValue: v => v.expiration_date || '', render: v => (v.expiration_date ? new Date(v.expiration_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—') },
+    {
+      // Last use; a stored-balance voucher can have several receipts.
+      id: 'redeemed', label: 'Redeemed', width: 160, sortValue: v => v.redeemed_at || '',
+      render: v => (v.redeemed_at ? (
+        <div className="cm-party">
+          <span>{redeemedWhen(v.redeemed_at)}</span>
+          <small>{v.receipt_numbers ? <>Receipt # <ReceiptNumbers value={v.receipt_numbers} onOpen={setSaleCode} /></> : 'No sale linked'}</small>
+        </div>
+      ) : '—'),
+    },
+    { id: 'createdBy', label: 'Created By', width: 120, sortValue: v => v.created_by_name || '', render: v => v.created_by_name || '—' },
+    {
+      id: 'actions', label: 'Actions', width: 120, locked: true,
+      render: v => (
+        <RowActionsMenu
+          disabled={actionLoading === v.id}
+          label={actionLoading === v.id ? 'Working…' : 'Actions'}
+          actions={[
+            canPrint && { id: 'pdf', label: 'Download PDF', hint: 'Save or print this voucher', run: () => handleVoucherPdf(v) },
+            { id: 'details', label: 'Details', hint: 'Full voucher info and history', run: () => setDetailsId(v.id) },
+            canDesign && v.status !== 'void' && { id: 'design', label: 'Design', hint: 'Change how it prints (display only)', run: () => setDesignTarget(v) },
+            canVoid && { id: 'edit', label: 'Edit', hint: 'Change recipient, amount or dates', run: () => setEditTarget(v) },
+            canRedeem && v.status === 'active' && { id: 'redeem', label: 'Redeem', hint: 'Use this voucher at checkout', run: () => setRedeemTarget(v) },
+            canVoid && v.status === 'active' && { id: 'suspend', label: 'Suspend', hint: 'Pause it — can be reactivated', run: () => handleSuspendReactivate(v, 'suspended') },
+            canVoid && v.status === 'suspended' && { id: 'reactivate', label: 'Reactivate', hint: 'Make it usable again', run: () => handleSuspendReactivate(v, 'active') },
+            canVoid && v.status !== 'void' && v.status !== 'redeemed' && { id: 'void', label: 'Void', hint: 'Cancel this voucher', danger: true, run: () => setVoidTarget(v) },
+            canPermanentDelete && v.status === 'void' && { id: 'delete', label: 'Delete permanently', hint: 'Cannot be undone', danger: true, run: () => setConfirmModal({ msg: `Permanently delete voucher ${v.voucher_number}? This cannot be undone — the voucher will no longer be visible or searchable anywhere.`, onConfirm: () => handlePermanentDelete(v) }) },
+          ].filter(Boolean)}
+        />
+      ),
+    },
+  ])
+  const historySort = useTableSort(filtered, historyColumns.columns)
+
   return (
     <div>
       <div className="cm-history-toolbar">
@@ -5240,25 +5579,11 @@ function VoucherHistory({ config, session, access }) {
               <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
             </svg>
           </button>
+          {historyColumns.menu}
         </div>
         <div className="cm-history-export-actions">
           <button type="button" className="cm-export-btn" disabled={filtered.length === 0} onClick={exportVoucherHistoryCsv}>Export CSV</button>
           <button type="button" className="cm-export-btn" disabled={filtered.length === 0} onClick={exportVoucherHistoryPdf}>Export PDF</button>
-          <div style={{ position: 'relative' }}>
-            <button className="tc-col-menu-btn" type="button" onClick={() => setVoucherColMenu(!voucherColMenu)} onBlur={() => setTimeout(() => setVoucherColMenu(false), 200)} title="Columns">⋮</button>
-            {voucherColMenu && <div className="tc-col-menu" style={{ right: 0, top: 42, maxHeight: 300, overflowY: 'auto' }} onMouseDown={e => e.preventDefault()}>
-              <div className="tc-col-menu-title">Columns</div>
-              {[
-                ['voucherNumber', 'Voucher #'], ['recipient', 'Recipient'], ['amount', 'Amount'], ['balance', 'Balance'],
-                ['restriction', 'Restriction'], ['mode', 'Mode'], ['status', 'Status'], ['expires', 'Expires'], ['createdBy', 'Created By'],
-              ].map(([key, label]) => (
-                <label key={key} className="tc-col-menu-item">
-                  <input type="checkbox" checked={voucherCols[key]} onChange={() => setVoucherCols(prev => ({ ...prev, [key]: !prev[key] }))} />
-                  {label}
-                </label>
-              ))}
-            </div>}
-          </div>
         </div>
       </div>
 
@@ -5271,79 +5596,28 @@ function VoucherHistory({ config, session, access }) {
       )}
 
       {!loading && filtered.length > 0 && (
-        <div className="cm-history-table">
-          <div className="cm-history-head cm-voucher-grid">
-            {voucherCols.voucherNumber && <div>Voucher #</div>}
-            {voucherCols.recipient && <div>Recipient</div>}
-            {voucherCols.amount && <div>Amount</div>}
-            {voucherCols.balance && <div>Balance</div>}
-            {voucherCols.restriction && <div>Restriction</div>}
-            {voucherCols.mode && <div>Mode</div>}
-            {voucherCols.status && <div>Status</div>}
-            {voucherCols.expires && <div>Expires</div>}
-            {voucherCols.createdBy && <div>Created By</div>}
-            <div>Actions</div>
-          </div>
-
-          {filtered.map(v => {
-            const hasFixedAmount = v.original_amount !== null && v.original_amount !== undefined
-            const remaining = hasFixedAmount ? parseFloat(v.remaining_balance ?? v.original_amount) : null
-            return (
-              <div key={v.id} className="cm-history-row cm-voucher-grid">
-                {voucherCols.voucherNumber && <div className="cm-mono" data-label="Voucher #">{v.voucher_number}</div>}
-                {voucherCols.recipient && <div className="cm-party" data-label="Recipient">
-                  <strong>{v.recipient_name || 'Not Provided'}</strong>
-                  {v.recipient_reference_number && <small>Ref: {v.recipient_reference_number}</small>}
-                  {v.organization_name && <small>{v.organization_name}</small>}
-                  {v.match_reason && <small className="cm-match-reason">{v.match_reason}</small>}
-                </div>}
-                {voucherCols.amount && <div className="cm-total-cell" data-label="Amount">{voucherAmountDisplay(v)}</div>}
-                {voucherCols.balance && <div className="cm-total-cell" data-label="Balance">{hasFixedAmount ? `$${remaining.toFixed(2)}` : <span className="cm-limit-badge">No Limit</span>}</div>}
-                {voucherCols.restriction && <div data-label="Restriction">{v.purchase_restriction === 'custom' ? (v.restriction_note || 'Custom') : RESTRICTION_LABEL[v.purchase_restriction]}</div>}
-                {voucherCols.mode && <div data-label="Mode">{v.redemption_mode === 'single_use' ? 'Single use' : 'Stored balance'}</div>}
-                {voucherCols.status && <div data-label="Status">
-                  <span className="cm-status-badge" style={{ background: VOUCHER_STATUS_COLOR[v.status] + '22', color: VOUCHER_STATUS_COLOR[v.status], border: `1px solid ${VOUCHER_STATUS_COLOR[v.status]}44` }}>
-                    {VOUCHER_STATUS_LABEL[v.status] || v.status}
-                  </span>
-                </div>}
-                {voucherCols.expires && <div className="cm-date-cell" data-label="Expires">{v.expiration_date ? new Date(v.expiration_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}</div>}
-                {voucherCols.createdBy && <div className="cm-by-cell" data-label="Created By">{v.created_by_name || '—'}</div>}
-                <div className="cm-actions" data-label="Actions">
-                  <RowActionsMenu
-                    disabled={actionLoading === v.id}
-                    label={actionLoading === v.id ? 'Working…' : 'Actions'}
-                    actions={[
-                      canPrint && { id: 'pdf', label: 'Download PDF', hint: 'Save or print this voucher', run: () => handleVoucherPdf(v) },
-                      { id: 'details', label: 'Details', hint: 'Full voucher info and history', run: () => setDetailsId(v.id) },
-                      canDesign && v.status !== 'void' && { id: 'design', label: 'Design', hint: 'Change how it prints (display only)', run: () => setDesignTarget(v) },
-                      canVoid && { id: 'edit', label: 'Edit', hint: 'Change recipient, amount or dates', run: () => setEditTarget(v) },
-                      canRedeem && v.status === 'active' && { id: 'redeem', label: 'Redeem', hint: 'Use this voucher at checkout', run: () => setRedeemTarget(v) },
-                      canVoid && v.status === 'active' && { id: 'suspend', label: 'Suspend', hint: 'Pause it — can be reactivated', run: () => handleSuspendReactivate(v, 'suspended') },
-                      canVoid && v.status === 'suspended' && { id: 'reactivate', label: 'Reactivate', hint: 'Make it usable again', run: () => handleSuspendReactivate(v, 'active') },
-                      canVoid && v.status !== 'void' && v.status !== 'redeemed' && { id: 'void', label: 'Void', hint: 'Cancel this voucher', danger: true, run: () => setVoidTarget(v) },
-                      canPermanentDelete && v.status === 'void' && { id: 'delete', label: 'Delete permanently', hint: 'Cannot be undone', danger: true, run: () => setConfirmModal({ msg: `Permanently delete voucher ${v.voucher_number}? This cannot be undone — the voucher will no longer be visible or searchable anywhere.`, onConfirm: () => handlePermanentDelete(v) }) },
-                    ].filter(Boolean)}
-                  />
-                </div>
-              </div>
-            )
-          })}
-
-          <div className="cm-history-row cm-history-foot cm-voucher-grid">
-            <div className="cm-foot-label" style={{ gridColumn: 'span 2' }}>
-              Totals — {historyTotals.count} voucher{historyTotals.count === 1 ? '' : 's'} ({historyTotals.activeCount} active{historyTotals.noLimitCount ? `, ${historyTotals.noLimitCount} no fixed limit` : ''})
-            </div>
-            <div className="cm-total-cell" data-label="Total Amount">${historyTotals.totalAmount.toFixed(2)}</div>
-            <div className="cm-total-cell" data-label="Total Balance">${historyTotals.totalBalance.toFixed(2)}</div>
-            <div style={{ gridColumn: 'span 6' }}></div>
-          </div>
+        <div className="cm-history-list">
+          <DataTable
+            columns={historyColumns.columns}
+            rows={historySort.rows}
+            sort={historySort.sort}
+            onSort={historySort.toggle}
+            rowKey="id"
+            minWidth={1510}
+            className="orv-fixed"
+            rowClassName={v => (v.status === 'void' ? 'is-inactive' : '')}
+            totals={{ amount: <strong>${historyTotals.totalAmount.toFixed(2)}</strong>, balance: <strong>${historyTotals.totalBalance.toFixed(2)}</strong> }}
+            totalsLabel={`Totals · ${historyTotals.count} voucher${historyTotals.count === 1 ? '' : 's'} (${historyTotals.activeCount} active${historyTotals.noLimitCount ? `, ${historyTotals.noLimitCount} no fixed limit` : ''})`}
+          />
         </div>
       )}
 
       {detailsId && <VoucherDetailsModal voucherId={detailsId} session={session} access={access} onClose={() => setDetailsId(null)} />}
 
+      {saleCode && <SaleReceiptModal token={session?.token} code={saleCode} onClose={() => setSaleCode('')} />}
       {redeemTarget && (
         <RedeemVoucherModal
+          token={session?.token}
           voucher={redeemTarget}
           cashierDisplayName={session?.employee?.displayName || ''}
           submitting={actionLoading === redeemTarget.id}
@@ -5724,25 +5998,23 @@ function VoucherReportsLegacy({ session }) {
 
 function VoucherReports({ session }) {
   const [filters, setFilters] = useState({ q: '', from: '', to: '', status: '' })
-  const [rows, setRows] = useState([])
-  const [summary, setSummary] = useState([])
-  const [loading, setLoading] = useState(false)
-  const [ran, setRan] = useState(false)
+  const [rows, setRows] = useState(null)
+  const [view, setView] = useState('organizations')
+  const [organization, setOrganization] = useState('')
   const [exporting, setExporting] = useState(false)
+  const [saleCode, setSaleCode] = useState('')
 
-  function setF(key, value) { setFilters(current => ({ ...current, [key]: value })) }
+  function setF(changes) { setFilters(current => ({ ...current, ...changes })) }
 
-  async function runReport() {
-    setLoading(true)
-    const [detailRows, summaryRows] = await Promise.all([
-      fetchVoucherReports(session?.token, filters),
-      fetchVoucherOrganizationSummary(session?.token, { q: filters.q }),
-    ])
-    setRows(Array.isArray(detailRows) ? detailRows : [])
-    setSummary(Array.isArray(summaryRows) ? summaryRows : [])
-    setRan(true)
-    setLoading(false)
-  }
+  // The report follows the filters on its own; typing waits a moment.
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      const data = await fetchVoucherReports(session?.token, filters)
+      if (!cancelled) setRows(Array.isArray(data) ? data : [])
+    }, 300)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [session?.token, filters])
 
   async function exportCsv() {
     setExporting(true)
@@ -5750,42 +6022,124 @@ function VoucherReports({ session }) {
     setExporting(false)
   }
 
-  const money = value => value == null ? '—' : `$${parseFloat(value || 0).toFixed(2)}`
+  const money = value => (value == null ? '—' : `$${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+  const orgName = row => row.organization_name || 'Unspecified'
+
+  // The report has one row per redemption, so amounts that belong to the voucher are counted once.
+  const summarize = list => {
+    const seen = new Map()
+    let redeemed = 0, last = ''
+    for (const row of list) {
+      seen.set(row.voucher_number, row)
+      redeemed += Number(row.redemption_amount || 0)
+      if (row.redemption_date > last) last = row.redemption_date
+    }
+    const vouchers = [...seen.values()]
+    return {
+      vouchers: vouchers.length,
+      recipients: new Set(vouchers.map(v => (v.recipient_reference_number || v.recipient_name || v.voucher_number).toLowerCase())).size,
+      authorized: vouchers.reduce((sum, v) => sum + Number(v.authorized_amount || 0), 0),
+      remaining: vouchers.reduce((sum, v) => sum + Number(v.remaining_balance || 0), 0),
+      active: vouchers.filter(v => v.status === 'active').length,
+      used: vouchers.filter(v => v.status === 'redeemed').length,
+      expired: vouchers.filter(v => v.status === 'expired').length,
+      redeemed, last,
+    }
+  }
+
+  const all = rows || []
+  const totals = summarize(all)
+  const organizations = [...new Set(all.map(orgName))].sort((a, b) => a.localeCompare(b))
+    .map(name => ({ name, ...summarize(all.filter(row => orgName(row) === name)) }))
+  const detail = all.filter(row => !organization || orgName(row) === organization).map((row, index) => ({ ...row, key: `${row.voucher_number}-${index}` }))
+  const detailTotals = summarize(detail)
+
+  const num = (id, label, field, format = v => v) => ({ id, label, align: 'right', sortValue: r => r[field], render: r => format(r[field]) })
+  const orgColumns = useTableColumns('voucher-report-orgs', [
+    {
+      id: 'name', label: 'Organization', locked: true, width: 220, sortValue: r => r.name,
+      render: r => <button type="button" className="cm-link" title="See these vouchers" onClick={() => { setOrganization(r.name); setView('vouchers') }}>{r.name}</button>,
+    },
+    num('recipients', 'People', 'recipients'),
+    num('vouchers', 'Vouchers', 'vouchers'),
+    num('authorized', 'Authorized', 'authorized', money),
+    num('redeemed', 'Redeemed', 'redeemed', money),
+    num('remaining', 'Remaining', 'remaining', money),
+    num('active', 'Active', 'active'),
+    num('used', 'Used', 'used'),
+    num('expired', 'Expired', 'expired'),
+    { id: 'last', label: 'Last used', width: 170, sortValue: r => r.last, render: r => (r.last ? redeemedWhen(r.last) : '—') },
+  ])
+  const detailColumns = useTableColumns('voucher-report-detail', [
+    {
+      id: 'recipient', label: 'Recipient', locked: true, width: 180, sortValue: r => r.recipient_name || '',
+      render: r => <div className="cm-party"><span>{r.recipient_name || 'Not Provided'}</span>{r.recipient_reference_number && <small>{r.recipient_reference_number}</small>}</div>,
+    },
+    { id: 'organization', label: 'Organization', width: 180, sortValue: orgName, render: orgName },
+    { id: 'voucher', label: 'Voucher #', width: 110, sortValue: r => r.voucher_number, render: r => r.voucher_number },
+    {
+      id: 'status', label: 'Status', width: 110, sortValue: r => r.status,
+      render: r => <span className="cm-status-badge" style={{ background: VOUCHER_STATUS_COLOR[r.status] + '22', color: VOUCHER_STATUS_COLOR[r.status] }}>{VOUCHER_STATUS_LABEL[r.status] || r.status}</span>,
+    },
+    { id: 'authorized', label: 'Authorized', align: 'right', sortValue: r => Number(r.authorized_amount || 0), render: r => money(r.authorized_amount) },
+    { id: 'amount', label: 'Redeemed', align: 'right', sortValue: r => Number(r.redemption_amount || 0), render: r => money(r.redemption_amount) },
+    { id: 'remaining', label: 'Remaining', align: 'right', sortValue: r => Number(r.remaining_balance || 0), render: r => money(r.remaining_balance) },
+    { id: 'date', label: 'Redeemed on', width: 170, sortValue: r => r.redemption_date || '', render: r => (r.redemption_date ? redeemedWhen(r.redemption_date) : '—') },
+    { id: 'receipt', label: 'Receipt #', width: 110, sortValue: r => r.pos_receipt_number || '', render: r => <ReceiptNumbers value={r.pos_receipt_number} onOpen={setSaleCode} /> },
+    { id: 'cashier', label: 'Cashier', width: 130, sortValue: r => r.cashier_name || '', render: r => r.cashier_name || '—' },
+    {
+      id: 'sponsor', label: 'Sponsor / Program', width: 170, sortValue: r => r.sponsor_name || r.program_name || '',
+      render: r => [r.sponsor_name, r.program_name, r.pos_account_name].filter(Boolean).join(' · ') || '—',
+    },
+    ...(filters.q.trim() ? [{ id: 'match', label: 'Matched on', width: 140, render: r => r.match_reason || '—' }] : []),
+  ])
+  const orgSort = useTableSort(organizations, orgColumns.columns)
+  const detailSort = useTableSort(detail, detailColumns.columns)
 
   return (
     <div>
-      <div className="form-card po-card" style={{ marginBottom: 16 }}>
-        <div className="form-title" style={{ marginBottom: 12 }}>Voucher &amp; Organization Reports</div>
-        <div className="form-group">
-          <label className="form-label">Universal Search</label>
-          <input className="form-input" value={filters.q} onChange={e => setF('q', e.target.value)} placeholder="Voucher, reference, recipient, phone, organization, sponsor, program, POS account, or receipt..." />
+      <div className="cm-history-toolbar">
+        <div className="cm-history-filters">
+          <input className="form-input cm-report-search" value={filters.q} onChange={e => setF({ q: e.target.value })} placeholder="Search name, voucher #, organization, receipt…" />
+          <DateRangePicker from={filters.from} to={filters.to} onChange={(from, to) => setF({ from, to })} />
+          <select className="form-select cm-filter-select" value={filters.status} onChange={e => setF({ status: e.target.value })}>
+            <option value="">All Statuses</option>
+            {Object.entries(VOUCHER_STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          {view === 'organizations' ? orgColumns.menu : detailColumns.menu}
         </div>
-        <div className="form-row">
-          <div className="form-group"><span className="form-label">Dates</span><DateRangePicker from={filters.from} to={filters.to} onChange={(f, t) => { setF('from', f); setF('to', t) }} /></div>
-          <div className="form-group"><label className="form-label">Status</label><select className="form-select" value={filters.status} onChange={e => setF('status', e.target.value)}><option value="">All</option>{Object.entries(VOUCHER_STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
-        </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button type="button" className="btn btn-primary" onClick={runReport} disabled={loading}>{loading ? 'Running...' : 'Run Reports'}</button>
-          <button type="button" className="btn btn-ghost" onClick={exportCsv} disabled={exporting || !ran || rows.length === 0}>{exporting ? 'Exporting...' : 'Export Detail CSV'}</button>
-        </div>
+        <button type="button" className="inv-btn" onClick={exportCsv} disabled={exporting || !all.length}>{exporting ? 'Exporting…' : 'Export CSV'}</button>
       </div>
 
-      {ran && <>
-        <div className="form-title" style={{ margin: '18px 0 10px' }}>Organization Summary</div>
-        <div className="cm-report-scroll">
-          <table className="cm-org-report-table"><thead><tr><th>Organization</th><th>Recipients</th><th>Vouchers</th><th>Authorized</th><th>Redeemed</th><th>Remaining</th><th>Active</th><th>Expired</th><th>Redeemed Vouchers</th><th>Last Redemption</th></tr></thead>
-            <tbody>{summary.map(row => <tr key={row.organization_name}><td>{row.organization_name}</td><td>{row.recipient_count}</td><td>{row.voucher_count}</td><td>{money(row.total_authorized)}</td><td>{money(row.total_redeemed)}</td><td>{money(row.remaining_balance)}</td><td>{row.active_vouchers}</td><td>{row.expired_vouchers}</td><td>{row.redeemed_vouchers}</td><td>{row.last_redemption_date ? new Date(row.last_redemption_date.replace(' ', 'T') + 'Z').toLocaleDateString() : '—'}</td></tr>)}</tbody>
-          </table>
-        </div>
+      <div className="cm-report-cards">
+        {[['Vouchers', totals.vouchers, `${totals.active} active · ${totals.expired} expired`], ['Authorized', money(totals.authorized), 'fixed-amount vouchers'], ['Redeemed', money(totals.redeemed), filters.from ? 'in these dates' : 'all time'], ['Remaining', money(totals.remaining), 'still to be used']].map(([label, value, hint]) => (
+          <div key={label}><span>{label}</span><strong>{rows === null ? '…' : value}</strong><small>{hint}</small></div>
+        ))}
+      </div>
+      {all.length >= 2000 && <div className="form-label-hint">Only the newest 2,000 rows are shown. Narrow the dates for exact totals.</div>}
 
-        <div className="form-title" style={{ margin: '22px 0 10px' }}>Voucher Detail</div>
-        <div className="cm-report-scroll">
-          <table className="cm-org-report-table"><thead><tr><th>Organization</th><th>Recipient</th><th>Reference</th><th>IFM Voucher</th><th>Sponsor</th><th>Program</th><th>POS Account</th><th>Status</th><th>Authorized</th><th>Total Redeemed</th><th>Remaining</th><th>POS Receipt</th><th>Cashier</th><th>Redemption Date</th><th>Match</th></tr></thead>
-            <tbody>{rows.map((row, index) => <tr key={`${row.voucher_number}-${row.pos_receipt_number || 'none'}-${index}`}><td>{row.organization_name || '—'}</td><td>{row.recipient_name || 'Not Provided'}</td><td>{row.recipient_reference_number || '—'}</td><td>{row.voucher_number}</td><td>{row.sponsor_name || '—'}</td><td>{row.program_name || '—'}</td><td>{row.pos_account_name || '—'}</td><td>{VOUCHER_STATUS_LABEL[row.status] || row.status}</td><td>{money(row.authorized_amount)}</td><td>{money(row.total_redeemed)}</td><td>{money(row.remaining_balance)}</td><td>{row.pos_receipt_number || '—'}</td><td>{row.cashier_name || '—'}</td><td>{row.redemption_date ? new Date(row.redemption_date.replace(' ', 'T') + 'Z').toLocaleDateString() : '—'}</td><td>{row.match_reason || '—'}</td></tr>)}</tbody>
-          </table>
-        </div>
-        {rows.length === 0 && <div className="cm-empty">No vouchers found for these filters.</div>}
-      </>}
+      <div className="cm-report-tabs">
+        <button type="button" className={view === 'organizations' ? 'active' : ''} onClick={() => setView('organizations')}>By organization ({organizations.length})</button>
+        <button type="button" className={view === 'vouchers' ? 'active' : ''} onClick={() => setView('vouchers')}>Vouchers ({detailTotals.vouchers})</button>
+        {view === 'vouchers' && organization && <button type="button" className="cm-link" onClick={() => setOrganization('')}>{organization} ×</button>}
+      </div>
+
+      {rows === null ? <div className="cm-empty">Loading…</div>
+        : all.length === 0 ? <div className="cm-empty">No vouchers found for these filters.</div>
+        : view === 'organizations' ? (
+          <DataTable
+            columns={orgColumns.columns} rows={orgSort.rows} sort={orgSort.sort} onSort={orgSort.toggle} rowKey="name" minWidth={1100} className="orv-fixed"
+            totals={{ recipients: totals.recipients, vouchers: totals.vouchers, authorized: money(totals.authorized), redeemed: money(totals.redeemed), remaining: money(totals.remaining), active: totals.active, used: totals.used, expired: totals.expired }}
+            totalsLabel="Totals"
+          />
+        ) : (
+          <DataTable
+            columns={detailColumns.columns} rows={detailSort.rows} sort={detailSort.sort} onSort={detailSort.toggle} rowKey="key" minWidth={1500} className="orv-fixed"
+            totals={{ authorized: money(detailTotals.authorized), amount: money(detailTotals.redeemed), remaining: money(detailTotals.remaining) }}
+            totalsLabel={`Totals · ${detailTotals.vouchers} vouchers`}
+          />
+        )}
+      {saleCode && <SaleReceiptModal token={session?.token} code={saleCode} onClose={() => setSaleCode('')} />}
     </div>
   )
 }

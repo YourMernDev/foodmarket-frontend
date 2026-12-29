@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { bigBuysRequest } from '../api.js'
 import { formatMoney, formatQuantity } from '../format.js'
 import DataTable from './DataTable.jsx'
+import { downloadReportPdf } from '../priceReportsPdf.js'
 
 const DECISION_CHIPS = [
   ['todo', 'To decide'],
@@ -48,6 +49,7 @@ export default function BigBuys({ session }) {
   const [error, setError] = useState('')
   const [deciding, setDeciding] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [pdfBusy, setPdfBusy] = useState(false)
 
   const load = useCallback(async () => {
     const res = await bigBuysRequest(token, { min: minCases, days })
@@ -81,7 +83,22 @@ export default function BigBuys({ session }) {
   const decide = (line, decision) => setDeciding({ line, decision, note: (line.decision === decision && line.note) || '' })
   const shown = lines.filter((line) => decisionOf(line) === view)
 
+  // The PDF holds the tab and filters on screen, numbered the same way.
+  async function downloadPdf() {
+    setPdfBusy(true)
+    const res = await downloadReportPdf('bigBuys', {
+      rows: shown,
+      view,
+      viewLabel: DECISION_CHIPS.find(([key]) => key === view)?.[1],
+      minCases,
+      days
+    })
+    setPdfBusy(false)
+    if (!res.ok) setError(res.error)
+  }
+
   const columns = [
+    { id: 'number', label: '#', width: 56, nowrap: true, render: (line, index) => index + 1 },
     { id: 'received', label: 'Received', width: 112, nowrap: true, render: (line) => dateUS(line.received_date) },
     {
       id: 'invoice',
@@ -169,6 +186,9 @@ export default function BigBuys({ session }) {
     <section className="inv-panel">
       <div className="inv-panel-head pc-head">
         <h3>Big Buys</h3>
+        <button type="button" className="inv-btn pc-pdf-btn" disabled={pdfBusy || loading || !shown.length} onClick={downloadPdf} title="Download what is shown as a PDF">
+          {pdfBusy ? 'Making PDF…' : '⬇ PDF'}
+        </button>
       </div>
       <p className="pc-intro">Items received in more cases than usual. Decide which ones get a promo. No price is changed here.</p>
       <div className="pc-toolbar">
@@ -208,34 +228,39 @@ export default function BigBuys({ session }) {
           columns={columns}
           rows={shown}
           rowKey="line_id"
-          minWidth={1100}
+          minWidth={1150}
           emptyMessage={view === 'todo' ? 'Nothing waiting for a decision.' : 'Nothing here yet.'}
         />
       )}
       {deciding &&
         createPortal(
-          <div className="cm-backdrop" onClick={() => setDeciding(null)}>
-            <form className="cm-modal pc-keep-modal" role="dialog" aria-label="Promo decision" onClick={(event) => event.stopPropagation()} onSubmit={saveDecision}>
-              <strong>{deciding.decision === 'promo' ? 'Put on promo' : 'No promo'}</strong>
-              <p>
-                {deciding.line.description} · {formatQuantity(deciding.line.cases_received)} cases
-              </p>
-              <label className="drp-field">
-                <span>Note (optional)</span>
-                <input
-                  type="text"
-                  autoFocus
-                  maxLength={255}
-                  value={deciding.note}
-                  onChange={(event) => setDeciding({ ...deciding, note: event.target.value })}
-                  placeholder={deciding.decision === 'promo' ? 'e.g. 2 for $5 this weekend' : 'e.g. sells fast anyway'}
-                />
-              </label>
-              <div className="cm-actions">
-                <button type="button" className="cm-btn-cancel" onClick={() => setDeciding(null)}>
+          <div className="cm-modal-overlay" onClick={() => setDeciding(null)}>
+            <form className="cm-modal-box pc-keep-modal" role="dialog" aria-label="Promo decision" onClick={(event) => event.stopPropagation()} onSubmit={saveDecision}>
+              <div className="cm-modal-header">
+                <strong>{deciding.decision === 'promo' ? 'Put on promo' : 'No promo'}</strong>
+                <button type="button" className="cm-modal-close" aria-label="Close" onClick={() => setDeciding(null)}>×</button>
+              </div>
+              <div className="cm-modal-body ol-box-body">
+                <p>
+                  {deciding.line.description} · {formatQuantity(deciding.line.cases_received)} cases
+                </p>
+                <label className="drp-field">
+                  <span>Note (optional)</span>
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={255}
+                    value={deciding.note}
+                    onChange={(event) => setDeciding({ ...deciding, note: event.target.value })}
+                    placeholder={deciding.decision === 'promo' ? 'e.g. 2 for $5 this weekend' : 'e.g. sells fast anyway'}
+                  />
+                </label>
+              </div>
+              <div className="cm-modal-footer">
+                <button type="button" className="settings-secondary-btn" onClick={() => setDeciding(null)}>
                   Cancel
                 </button>
-                <button type="submit" className="cm-btn-confirm" disabled={saving}>
+                <button type="submit" className="settings-primary-btn" disabled={saving}>
                   {saving ? 'Saving…' : 'Save'}
                 </button>
               </div>

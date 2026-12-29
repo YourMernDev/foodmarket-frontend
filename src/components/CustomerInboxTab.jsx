@@ -4,6 +4,7 @@ import DataTable, { useTableColumns } from './DataTable.jsx'
 import CustomerCaseWorkspace from './CustomerCaseWorkspace.jsx'
 import CustomerIntakeSettings from './CustomerIntakeSettings.jsx'
 import CustomerLeadsPanel from './CustomerLeadsPanel.jsx'
+import ProductRequestsPanel from './ProductRequestsPanel.jsx'
 import CustomerLeadWorkspace from './CustomerLeadWorkspace.jsx'
 import { fetchCustomerCases, fetchCustomerCaseEmails, saveCustomerCase } from '../api.js'
 import { usePersistedView } from '../persistedView.js'
@@ -20,6 +21,7 @@ import {
 const INBOX_TABS = [
   { id: 'inbox', label: 'Inbox' },
   { id: 'leads', label: 'Leads' },
+  { id: 'products', label: 'Product Requests' },
   { id: 'open', label: 'Open', status: 'open' },
   { id: 'waiting', label: 'Waiting', status: 'waiting' },
   { id: 'resolved', label: 'Resolved', status: 'resolved' },
@@ -70,7 +72,7 @@ export default function CustomerInboxTab({ config, session, access, toast }) {
 
   const load = useCallback(async () => {
     setLoading(true)
-    const view = activeTab === 'emails' || activeTab === 'leads' ? 'inbox' : activeTab
+    const view = ['emails', 'leads', 'products'].includes(activeTab) ? 'inbox' : activeTab
     const res = await fetchCustomerCases(token, { view, status: tabStatus ? '' : status, category, q: query, assigned: assignee })
     setLoading(false)
     if (!res.ok) { setError(res.error || 'Could not load cases'); return }
@@ -176,6 +178,8 @@ export default function CustomerInboxTab({ config, session, access, toast }) {
 
       {activeTab === 'emails' ? (
         <SentEmailsPanel token={token} onOpenCase={openCase} />
+      ) : activeTab === 'products' ? (
+        <ProductRequestsPanel token={token} toast={toast} Drawer={Drawer} />
       ) : activeTab === 'leads' ? (
         <CustomerLeadsPanel
           token={token}

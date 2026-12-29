@@ -39,6 +39,7 @@ import { isMeatSku } from '../barcode.js'
 import { normalizeCatalog } from '../catalog.js'
 import { useToast } from './Toast.jsx'
 import MessageNotifier from './MessageNotifier.jsx'
+import { productRequestsCall } from '../api.js'
 import { GlobalSaveContext } from '../globalSave.js'
 
 // Tabs where the global Save All Changes button appears in the topbar
@@ -295,6 +296,9 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
   const [attendanceAlerts, setAttendanceAlerts] = useState([])
   const [attendanceAlertsDismissed, setAttendanceAlertsDismissed] = useState(false)
   const [dueSoonTasks, setDueSoonTasks] = useState(0)
+  // Requested products that have arrived and nobody has cleared yet.
+  const [productArrivals, setProductArrivals] = useState(0)
+  const seenArrivals = useRef(0)
   // Global Save All Changes: tabs register their pending saves here
   const [globalSavers, setGlobalSavers] = useState({})
   const [globalSaving, setGlobalSaving] = useState(false)
@@ -567,6 +571,17 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     }
   }
 
+  async function loadProductArrivals() {
+    if (!canViewCustomerInbox) return
+    const res = await productRequestsCall(tokenRef.current, '/count')
+    if (!res.ok) return
+    if (res.arrived > seenArrivals.current) {
+      toast.success(res.arrived === 1 ? 'A requested product has arrived (Customer Inbox)' : `${res.arrived} requested products have arrived (Customer Inbox)`)
+    }
+    seenArrivals.current = res.arrived
+    setProductArrivals(res.arrived)
+  }
+
   async function loadDueSoonTasks() {
     try {
       const r = await fetch(`${API_BASE}/jobs?status=active`, {
@@ -604,7 +619,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     function startPolling() {
       if (ordersIv) return
       // Orders: every 60 seconds (1 API call)
-      ordersIv = setInterval(() => load(), 60000)
+      ordersIv = setInterval(() => { load(); loadProductArrivals() }, 60000)
       // Requisitions + alerts: every 5 minutes
       slowIv = setInterval(() => loadSlow(), 300000)
       // Tasks due-soon badge: every 5 minutes
@@ -623,6 +638,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
         load()
         loadSlow()
         loadDueSoonTasks()
+        loadProductArrivals()
         startPolling()
       }
     }
@@ -630,6 +646,8 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     load(true)
     loadSlow()
     loadDueSoonTasks()
+    loadProductArrivals()
+    window.addEventListener('orv-product-requests-changed', loadProductArrivals)
     triggerOrdersSync(tokenRef.current)
     if (!document.hidden) startPolling()
 
@@ -637,6 +655,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     return () => {
       stopPolling()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('orv-product-requests-changed', loadProductArrivals)
     }
   }, [])
 
@@ -918,6 +937,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
       : id === 'reqs' && pendingReqs > 0 ? <span className="nav-badge">{pendingReqs}</span>
       : id === 'jobs' && dueSoonTasks > 0 ? <span className="nav-badge nav-badge-urgent">{dueSoonTasks}</span>
       : id === 'messages' && msgUnread > 0 ? <span className="nav-badge nav-badge-urgent">{msgUnread}</span>
+      : id === 'customerinbox' && productArrivals > 0 ? <span className="nav-badge">{productArrivals}</span>
       : null
   )
 
@@ -938,7 +958,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
     const g = NAV_GROUP_OF[tab]
     if (g && !(openNavGroups.length === 1 && openNavGroups[0] === g)) saveOpenNavGroups([g])
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
-  const navCounts = { orders: activeOrders || 0, reqs: pendingReqs || 0, jobs: dueSoonTasks || 0, messages: canViewMessages ? msgUnread : 0 }
+  const navCounts = { orders: activeOrders || 0, reqs: pendingReqs || 0, jobs: dueSoonTasks || 0, messages: canViewMessages ? msgUnread : 0, customerinbox: productArrivals }
   const visibleNavTabs = TABS.filter(isTabVisible)
   const navLayout = (() => {
     // Top-level entries first (My Dashboard…), then the groups in NAV_GROUPS
@@ -1204,6 +1224,7 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
                     {t.id === 'orders' && activeOrders > 0 && <span className="mobile-widget-badge">{activeOrders}</span>}
                     {t.id === 'reqs' && pendingReqs > 0 && <span className="mobile-widget-badge">{pendingReqs}</span>}
                     {t.id === 'jobs' && dueSoonTasks > 0 && <span className="mobile-widget-badge mobile-widget-badge-urgent">{dueSoonTasks}</span>}
+                    {t.id === 'customerinbox' && productArrivals > 0 && <span className="mobile-widget-badge">{productArrivals}</span>}
                   </button>
                 )
               })}

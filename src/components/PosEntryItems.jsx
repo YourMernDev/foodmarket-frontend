@@ -181,7 +181,7 @@ export default function PosEntryItems({ lines, limit = 30, canDo, canPrice, busy
                     <td data-label="">
                       <div className="pe-item">{l.description || '—'}</div>
                       <div className="pe-sub">{[l.upc || (l.posUpc ? `POS UPC ${l.posUpc}` : 'no UPC'), l.department].filter(Boolean).join(' · ')}</div>
-                      {(l.tasks.length > 0 || l.issueType) && <div className="pe-all-tasks">{l.issueType && <span className={`pe-tk pe-issue${l.issueGone ? ' gone' : ''}`}>⚠ {issueText(l)}</span>}{l.tasks.map(k => <span key={k} className={`pe-tk t-${k}`}>{({ create: 'create', retail: 'retail', cost: 'cost', pack: 'pack', qoh: `+${Math.round(l.addUnits)} QOH` })[k]}</span>)}</div>}
+                      {(l.tasks.length > 0 || l.issueType) && <div className="pe-all-tasks">{l.issueType && <span className={`pe-tk pe-issue${l.issueGone ? ' gone' : ''}`}>⚠ {issueText(l)}</span>}{l.tasks.map(k => <span key={k} className={`pe-tk t-${k}`}>{({ create: 'create', retail: 'retail', cost: 'cost', pack: 'pack', qoh: l.qohMaybeCounted ? `QOH already ${Math.round(l.addUnits)}? check` : `+${Math.round(l.addUnits)} QOH` })[k]}</span>)}</div>}
                     </td>
                     <td className="r" data-label="Pack">{l.caseCount}</td>
                     <td className="r" data-label="Invoice cost"><b>{money(l.unitCost)}</b><div className="pe-sub">{money(l.caseCostAfterFree)} a case</div></td>

@@ -2233,6 +2233,7 @@ function SalesApiSection({ config, onSave, token }) {
 const FONTS = [
   { id: 'inter',     label: 'Inter',        sample: 'Inter — clean & modern' },
   { id: 'roboto',   label: 'Roboto',        sample: 'Roboto — friendly & readable' },
+  { id: 'spartan',  label: 'League Spartan', sample: 'League Spartan — bold & geometric' },
   { id: 'mono',     label: 'Monospace',     sample: 'Monospace — technical look' },
   { id: 'georgia',  label: 'Georgia',       sample: 'Georgia — classic serif' },
   { id: 'system',   label: 'System Default',sample: 'System default font' },

@@ -127,6 +127,34 @@ const SPECS = {
       filename: `Price-Change-Sheet_${part(invoice.vendor_name || '')}_${part(invoice.invoice_number || '')}_${today()}.pdf`,
     }
   },
+  // Big Buys (BigBuys.jsx): the tab on screen. "To decide" leaves PROMO blank to tick on paper.
+  bigBuys(m, { rows, view, viewLabel, minCases, days }) {
+    const { pdfText: text, pdfMoney: money, pdfPercent: pct, pdfDateUS: dateUS } = m
+    const known = v => v !== null && v !== undefined && v !== ''
+    return {
+      title: 'Big Buys',
+      heading: `${minCases + 1} or more cases  ·  Last ${days} days`,
+      details: [`Showing: ${viewLabel}`],
+      rightNote: `${rows.length} item${rows.length === 1 ? '' : 's'}`,
+      runningHead: 'Big Buys',
+      columns: [
+        { key: 'n', label: '#', w: 10, align: 'right', value: r => String(r.n) },
+        { key: 'date', label: 'RECEIVED', w: 21, align: 'left', value: r => dateUS(r.received_date) },
+        { key: 'inv', label: 'INVOICE / VENDOR', w: 38, align: 'left', wrap: true, value: r => `#${text(r.invoice_number)} ${text(r.vendor_name)}` },
+        { key: 'item', label: 'ITEM', align: 'left', wrap: true, value: r => [text(r.description), r.product_upc].filter(Boolean).join(' · ') },
+        { key: 'cases', label: 'CASES', w: 22, align: 'right', value: r => `${formatQuantity(r.cases_received)}${Number(r.free_cases) > 0 ? ` + ${formatQuantity(r.free_cases)} free` : ''}` },
+        { key: 'unit', label: 'UNIT COST', w: 20, align: 'right', value: r => (known(r.cost_per_unit) ? money(r.cost_per_unit) : '—') },
+        { key: 'retail', label: 'RETAIL', w: 18, align: 'right', value: r => (known(r.retail) ? money(r.retail) : '—') },
+        { key: 'margin', label: 'MARGIN', w: 17, align: 'right', value: r => (Number(r.retail) > 0 ? pct(((Number(r.retail) - Number(r.cost_per_unit)) / Number(r.retail)) * 100) : '—') },
+        { key: 'qoh', label: 'ON HAND', w: 19, align: 'right', value: r => (known(r.pos_qoh) ? formatQuantity(r.pos_qoh) : '—') },
+        { key: 'promo', label: 'PROMO', w: 34, align: 'left', wrap: true, value: r => (view === 'todo' ? '' : [view === 'promo' ? 'Promo' : 'No promo', text(r.note)].filter(Boolean).join(' · ')) },
+      ],
+      rows: rows.map((r, i) => ({ ...r, n: i + 1 })),
+      emptyText: 'No items.',
+      docTitle: 'Big Buys',
+      filename: `Big-Buys_${viewLabel.replace(/ /g, '-')}_${today()}.pdf`,
+    }
+  },
   // Low margin items across invoices (Inventory to Low Margin).
   lowMargin(m, { rows, from, to, search, filters, statusLabel, threshold = 30 }) {
     const { pdfText: text, pdfMoney: money, pdfPercent: pct, pdfDateUS: dateUS, pdfFilenamePart: part } = m

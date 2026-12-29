@@ -1389,10 +1389,34 @@ export async function voidVoucher(token, id, reason) {
 }
 
 // formData: { pos_receipt_number, amount, transaction_total?, note?, receipt? (File) }
+export async function fetchVoucherSales(token, date, fresh = false) {
+  try {
+    const params = new URLSearchParams({ date, ...(fresh ? { fresh: '1' } : {}) })
+    return await safeJson(await fetch(`${API_BASE}/vouchers/sales?${params}`, { headers: authHeaders(token) }))
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+
+export async function fetchVoucherSale(token, code) {
+  try {
+    return await safeJson(await fetch(`${API_BASE}/vouchers/sales/${encodeURIComponent(code)}`, { headers: authHeaders(token) }))
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+
+export async function linkVoucherSale(token, redemptionId, code, allowShared = false) {
+  try {
+    const r = await fetch(`${API_BASE}/vouchers/redemptions/${redemptionId}/sale`, {
+      method: 'POST',
+      headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, ...(allowShared ? { allow_shared_receipt: '1' } : {}) }),
+    })
+    return await safeJson(r)
+  } catch { return { ok: false, error: 'Could not reach the server.' } }
+}
+
 export async function redeemVoucher(token, id, formData) {
   try {
     const fd = new FormData()
-    fd.set('pos_receipt_number', formData.pos_receipt_number)
+    fd.set('pos_receipt_number', formData.pos_receipt_number || '')
     fd.set('amount', formData.amount)
     if (formData.transaction_total !== undefined && formData.transaction_total !== '') fd.set('transaction_total', formData.transaction_total)
     if (formData.note) fd.set('note', formData.note)
@@ -3192,6 +3216,19 @@ export const createFloorIssue = (token, payload) => floorPost(token, 'issues', p
 export const updateFloorIssue = (token, id, payload) => floorPost(token, `issues/${id}`, payload, 'PATCH')
 export const uploadFloorIssueDocument = (token, id, file, note) => floorUpload(token, `issues/${id}/documents`, file, { note })
 
+// ── Customer Inbox → Product Requests ────────────────────────────────────────
+// path: '' | '?view=…' | '/count' | '/products?q=…' | '/:id/(arrived|done|cancel)'; a body makes it a POST.
+export async function productRequestsCall(token, path = '', body) {
+  try {
+    const res = await fetch(`${API_BASE}/customer-cases/product-requests${path}`, {
+      method: body ? 'POST' : 'GET', headers: authHeaders(token), body: body ? JSON.stringify(body) : undefined
+    })
+    const data = await safeJson(res)
+    if (!res.ok || !data?.ok) return { ok: false, error: data?.error || `HTTP ${res.status}` }
+    return data
+  } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
+}
+
 // ── Customer Inbox (CASE-…) ──────────────────────────────────────────────────
 // params: { view, status, category, q, assigned } — empty values are skipped.
 export async function fetchCustomerCases(token, params = {}) {
@@ -3792,7 +3829,7 @@ async function posEntryCall(token, path, { method = 'GET', body } = {}) {
     return data
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
-export const fetchPosEntryQueue = (token, status = 'open', search = '') => posEntryCall(token, `?status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}`)
+export const fetchPosEntryQueue = (token, status = 'open', filters = {}) => posEntryCall(token, `?${new URLSearchParams({ status, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) })}`)
 export const fetchPosEntry = (token, invoiceId) => posEntryCall(token, String(invoiceId))
 export const savePosEntryPrices = (token, invoiceId, prices) => posEntryCall(token, `${invoiceId}/new-prices`, { method: 'PUT', body: { prices } })
 // how: 'done' (changed in POS now) or 'already' (it was already in POS) — both get checked live.
@@ -3892,6 +3929,7 @@ export function fetchCountPosLog(token, { search = '', event = '', source = '', 
   return inventoryCountCall(token, `pos-log?${p}`)
 }
 export const decideCountUncounted = (token, id, action, upcs, note = '') => inventoryCountCall(token, `${id}/uncounted`, { method: 'POST', body: { action, upcs, note } })
+export const assignCountUncounted = (token, id, upcs, employeeId) => inventoryCountCall(token, `${id}/uncounted`, { method: 'POST', body: { action: employeeId ? 'assign' : 'unassign', upcs, employeeId } })
 
 // ─── Inventory → Measurements (staff-api/product-measurements.php) ───────────
 async function productMeasureCall(token, path, { method = 'GET', body } = {}) {
