@@ -54,7 +54,10 @@ export default function GeofencePanel({ token, toast }) {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap contributors',
     }).addTo(m)
-    m.on('click', e => setForm(f => ({ ...f, latitude: round(e.latlng.lat), longitude: round(e.latlng.wrap().lng) })))
+    m.on('click', e => {
+      setForm(f => ({ ...f, latitude: round(e.latlng.lat), longitude: round(e.latlng.wrap().lng) }))
+      if (m.getZoom() < 15) m.setView(e.latlng, 17) // close enough to see the circle
+    })
     map.current = m
     return () => { m.remove(); map.current = null; layers.current = {} }
     // eslint-disable-next-line react-hooks/exhaustive-deps
