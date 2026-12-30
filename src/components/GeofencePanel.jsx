@@ -3,7 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { API_BASE } from '../api.js'
 
-// Store boundary for clock in/out from the mobile app: a pin and a radius.
+// Store boundary for clock in/out from the mobile app: a circle (pin and radius) or a drawn shape.
 
 const DEFAULT_CENTER = [28.5383, -81.3792] // Orlando, until a pin is placed
 const MIN_RADIUS = 30
@@ -14,6 +14,14 @@ const pin = L.divIcon({
   iconSize: [18, 18],
   iconAnchor: [9, 9],
 })
+const corner = L.divIcon({
+  className: '',
+  html: '<div style="width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid #377b48;box-shadow:0 1px 3px rgba(0,0,0,.5);cursor:move"></div>',
+  iconSize: [18, 18],
+  iconAnchor: [9, 9],
+})
+const latLng = p => [p.latitude, p.longitude]
+const pointFrom = ll => { const w = ll.wrap(); return { latitude: round(w.lat), longitude: round(w.lng) } }
 const round = n => Math.round(n * 1e6) / 1e6
 const hasPoint = f => f && f.latitude !== null && f.longitude !== null
 
@@ -26,7 +34,7 @@ export default function GeofencePanel({ token, toast }) {
   const [locating, setLocating] = useState(false)
   const mapEl = useRef(null)
   const map = useRef(null)
-  const layers = useRef({})
+  const layers = useRef(null)
 
   const load = useCallback(async () => {
     try {
@@ -48,36 +56,45 @@ export default function GeofencePanel({ token, toast }) {
   // The map is created once, when its box is on screen.
   useEffect(() => {
     if (!ready || !mapEl.current) return undefined
-    const start = hasPoint(form) ? [form.latitude, form.longitude] : DEFAULT_CENTER
-    const m = L.map(mapEl.current, { scrollWheelZoom: false }).setView(start, hasPoint(form) ? 17 : 11)
+    const drawn = form.shape === 'polygon' && form.points.length ? latLng(form.points[0]) : null
+    const start = drawn || (hasPoint(form) ? [form.latitude, form.longitude] : DEFAULT_CENTER)
+    const m = L.map(mapEl.current, { scrollWheelZoom: false }).setView(start, start === DEFAULT_CENTER ? 11 : 18)
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap contributors',
     }).addTo(m)
     m.on('click', e => {
-      setForm(f => ({ ...f, latitude: round(e.latlng.lat), longitude: round(e.latlng.wrap().lng) }))
-      if (m.getZoom() < 15) m.setView(e.latlng, 17) // close enough to see the circle
+      const at = pointFrom(e.latlng)
+      setForm(f => (f.shape === 'polygon' ? { ...f, points: [...f.points, at] } : { ...f, ...at }))
+      if (m.getZoom() < 15) m.setView(e.latlng, 18) // close enough to see the building
     })
     map.current = m
-    return () => { m.remove(); map.current = null; layers.current = {} }
+    layers.current = L.layerGroup().addTo(m)
+    return () => { m.remove(); map.current = null; layers.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready])
 
-  // Keep the pin and circle in step with the form.
+  // Redraw the boundary whenever the form changes.
   useEffect(() => {
-    const m = map.current
-    if (!m || !hasPoint(form)) return
-    const at = [form.latitude, form.longitude]
-    if (!layers.current.marker) {
-      layers.current.marker = L.marker(at, { icon: pin, draggable: true }).addTo(m)
-      layers.current.marker.on('dragend', e => {
-        const p = e.target.getLatLng().wrap()
-        setForm(f => ({ ...f, latitude: round(p.lat), longitude: round(p.lng) }))
+    const group = layers.current
+    if (!group) return
+    group.clearLayers()
+    const style = { color: '#377b48', fillOpacity: 0.15, interactive: false }
+    if (form.shape === 'polygon') {
+      const path = form.points.map(latLng)
+      const outline = (path.length > 2 ? L.polygon(path, style) : L.polyline(path, style)).addTo(group)
+      form.points.forEach((point, i) => {
+        const handle = L.marker(latLng(point), { icon: corner, draggable: true }).addTo(group)
+        const moved = () => path.map((p, j) => (j === i ? handle.getLatLng() : p))
+        handle.on('drag', () => outline.setLatLngs(moved()))
+        handle.on('dragend', () => setForm(f => ({ ...f, points: f.points.map((p, j) => (j === i ? pointFrom(handle.getLatLng()) : p)) })))
       })
-      layers.current.circle = L.circle(at, { radius: form.radiusM, color: '#377b48', fillOpacity: 0.15 }).addTo(m)
-    } else {
-      layers.current.marker.setLatLng(at)
-      layers.current.circle.setLatLng(at).setRadius(Number(form.radiusM) || MIN_RADIUS)
+    } else if (hasPoint(form)) {
+      const at = [form.latitude, form.longitude]
+      const circle = L.circle(at, { ...style, radius: Number(form.radiusM) || MIN_RADIUS }).addTo(group)
+      const marker = L.marker(at, { icon: pin, draggable: true }).addTo(group)
+      marker.on('drag', () => circle.setLatLng(marker.getLatLng()))
+      marker.on('dragend', () => setForm(f => ({ ...f, ...pointFrom(marker.getLatLng()) })))
     }
   }, [form])
 
@@ -88,9 +105,10 @@ export default function GeofencePanel({ token, toast }) {
       ({ coords }) => {
         setLocating(false)
         const next = { latitude: round(coords.latitude), longitude: round(coords.longitude) }
-        setForm(f => ({ ...f, ...next }))
-        map.current?.setView([next.latitude, next.longitude], 18)
-        if (coords.accuracy > 100) toast?.error?.(`Your position is only accurate to about ${Math.round(coords.accuracy)} m. Drag the pin onto the store.`)
+        // With a drawn shape this only moves the map; the corners are still placed by hand.
+        setForm(f => (f.shape === 'polygon' ? f : { ...f, ...next }))
+        map.current?.setView([next.latitude, next.longitude], 19)
+        if (coords.accuracy > 100) toast?.error?.(`Your position is only accurate to about ${Math.round(coords.accuracy)} m. Check it against the map.`)
       },
       () => { setLocating(false); toast?.error?.('Could not read your location. Allow location for this site, or click the map.') },
       { enableHighAccuracy: true, timeout: 15000 },
@@ -120,6 +138,8 @@ export default function GeofencePanel({ token, toast }) {
     return <div style={{ color: error ? '#dc2626' : 'var(--text3)', fontSize: 13 }}>{error || 'Loading…'}</div>
   }
 
+  const drawing = form.shape === 'polygon'
+  const complete = drawing ? form.points.length >= 3 : hasPoint(form)
   const exempt = new Set(form.exemptClockIds)
   const toggleExempt = id => setForm(f => ({ ...f, exemptClockIds: exempt.has(id) ? f.exemptClockIds.filter(x => x !== id) : [...f.exemptClockIds, id] }))
   const needle = search.trim().toLowerCase()
@@ -132,8 +152,21 @@ export default function GeofencePanel({ token, toast }) {
         Allow clock in/out from inside the store boundary
       </label>
 
+      <div style={{ display: 'flex', gap: 8 }} role="group" aria-label="Boundary type">
+        {[['circle', 'Circle'], ['polygon', 'Draw shape']].map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={form.shape === value}
+            className={form.shape === value ? 'settings-primary-btn' : 'settings-secondary-btn'}
+            onClick={() => setForm(f => ({ ...f, shape: value }))}>
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="form-label-hint">
-        Click the map (or drag the pin) to place the store. When this is on, staff can clock in if their phone is inside the circle
+        {drawing
+          ? 'Click each corner of the store in order, going around it. Drag a corner to move it.'
+          : 'Click the map (or drag the pin) to place the store.'}
+        {' '}When this is on, staff can clock in if their phone is inside the boundary
         or on the store's Wi-Fi. Away from both, clock-in is refused; clock-out is recorded and marked “Outside store”.
         The shared clock station is not affected.
       </div>
@@ -144,14 +177,28 @@ export default function GeofencePanel({ token, toast }) {
         <button type="button" className="settings-secondary-btn" onClick={useMyLocation} disabled={locating}>
           {locating ? 'Finding you…' : 'Use my current location'}
         </button>
-        <div style={{ flex: '1 1 240px' }}>
-          <label className="form-label">Radius: {form.radiusM} m <span className="form-label-hint">({Math.round(form.radiusM * 3.281)} ft)</span></label>
-          <input type="range" min={MIN_RADIUS} max={Math.max(MAX_SLIDER, form.radiusM)} step={10} value={form.radiusM}
-            onChange={e => setForm({ ...form, radiusM: Number(e.target.value) })} style={{ width: '100%' }} />
-        </div>
-        <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--text3)' }}>
-          {hasPoint(form) ? `${form.latitude}, ${form.longitude}` : 'No pin placed yet'}
-        </div>
+        {drawing ? (
+          <>
+            <button type="button" className="settings-secondary-btn" disabled={!form.points.length}
+              onClick={() => setForm(f => ({ ...f, points: f.points.slice(0, -1) }))}>Undo corner</button>
+            <button type="button" className="settings-secondary-btn" disabled={!form.points.length}
+              onClick={() => setForm(f => ({ ...f, points: [] }))}>Clear shape</button>
+            <div style={{ fontSize: 12, color: 'var(--text3)' }}>
+              {form.points.length} {form.points.length === 1 ? 'corner' : 'corners'}{form.points.length < 3 ? ' (at least 3 needed)' : ''}
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={{ flex: '1 1 240px' }}>
+              <label className="form-label">Radius: {form.radiusM} m <span className="form-label-hint">({Math.round(form.radiusM * 3.281)} ft)</span></label>
+              <input type="range" min={MIN_RADIUS} max={Math.max(MAX_SLIDER, form.radiusM)} step={10} value={form.radiusM}
+                onChange={e => setForm({ ...form, radiusM: Number(e.target.value) })} style={{ width: '100%' }} />
+            </div>
+            <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--text3)' }}>
+              {hasPoint(form) ? `${form.latitude}, ${form.longitude}` : 'No pin placed yet'}
+            </div>
+          </>
+        )}
       </div>
 
       <div>
@@ -169,7 +216,7 @@ export default function GeofencePanel({ token, toast }) {
       </div>
 
       <div>
-        <button type="button" className="settings-primary-btn" onClick={save} disabled={busy || (form.enabled && !hasPoint(form))}>
+        <button type="button" className="settings-primary-btn" onClick={save} disabled={busy || (form.enabled && !complete)}>
           {busy ? 'Saving…' : 'Save boundary'}
         </button>
       </div>
