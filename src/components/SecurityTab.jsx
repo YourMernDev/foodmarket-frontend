@@ -4,6 +4,7 @@ import RowActionsMenu from './RowActionsMenu.jsx'
 import { API_BASE } from '../api.js'
 import ConfirmModal from './ConfirmModal.jsx'
 import FrontEndDevicesPanel from './FrontEndDevicesPanel.jsx'
+import GeofencePanel from './GeofencePanel.jsx'
 
 // Security (security.viewSection): pending sign-in codes — the backup when the
 // email doesn't arrive — plus code history, failed sign-ins, who's signed in
@@ -279,6 +280,10 @@ export default function SecurityTab({ session, toast, access }) {
         <div className="form-label-hint" style={{ marginTop: 8 }}>
           Most store internet keeps the same IP for months, but your provider can change it — if “Your IP right now” stops showing “trusted”, add it again.
         </div>
+      </Card>
+
+      <Card title="Store boundary" subtitle="Where staff can clock in and out with the mobile app.">
+        <GeofencePanel token={token} toast={toast} />
       </Card>
 
       <Card title="Remembered devices" subtitle="These skip the emailed code until they expire. Forget one to make that device ask for a code again.">

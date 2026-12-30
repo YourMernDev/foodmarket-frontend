@@ -4924,7 +4924,14 @@ export default function TimeClockTab({ config, dept, access, session = null, adm
                             <td>{log.id}</td>
                             <td>{log.employeeName || employeeName(emp)}</td>
                             <td>{log.employeeId}</td>
-                            <td>{normalizeAction(log.action)}</td>
+                            <td>
+                              {normalizeAction(log.action)}
+                              {log.outsideBoundary && (
+                                <small style={{ display: 'block', color: '#b45309', fontWeight: 600 }}>
+                                  Outside store{log.distanceM != null ? ` (${log.distanceM} m)` : ''}
+                                </small>
+                              )}
+                            </td>
                             <td>{formatDateTime(log.timestamp)}</td>
                             <td>
                               <input
