@@ -65,7 +65,12 @@ export default function GeofencePanel({ token, toast }) {
     }).addTo(m)
     m.on('click', e => {
       const at = pointFrom(e.latlng)
-      setForm(f => (f.shape === 'polygon' ? { ...f, points: [...f.points, at] } : { ...f, ...at }))
+      // A click on top of a corner (to close the shape, or a double click) adds nothing.
+      const onCorner = p => m.latLngToContainerPoint(latLng(p)).distanceTo(e.containerPoint) < 14
+      setForm(f => {
+        if (f.shape !== 'polygon') return { ...f, ...at }
+        return f.points.some(onCorner) ? f : { ...f, points: [...f.points, at] }
+      })
       if (m.getZoom() < 15) m.setView(e.latlng, 18) // close enough to see the building
     })
     map.current = m
