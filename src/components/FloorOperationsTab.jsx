@@ -319,11 +319,9 @@ function FloorReceiving({ token, config, access, adminOverride, toast, onOpenDel
 
       <div className="inv-tracker-toolbar">
         <input className="inv-input" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search vendor, SO#, invoice#…" />
-      </div>
-      <div className="inv-status-filter-pills">
-        {PHYSICAL_FILTERS.map(s => (
-          <button key={s || 'all'} type="button" className={physicalStatus === s ? 'active' : ''} onClick={() => setPhysicalStatus(s)}>{s ? floorLabel(s) : 'All'}</button>
-        ))}
+        <select className="inv-input floor-status-select" value={physicalStatus} onChange={e => setPhysicalStatus(e.target.value)} aria-label="Status">
+          {PHYSICAL_FILTERS.map(s => <option key={s || 'all'} value={s}>Status: {s ? floorLabel(s) : 'All'}</option>)}
+        </select>
       </div>
 
       <div className="inv-tracker-list">

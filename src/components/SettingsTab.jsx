@@ -1,4 +1,5 @@
 import { appPath } from '../frontEnd.js'
+import { INVENTORY_PERMISSION_SECTIONS } from '../inventoryAccess.js'
 import { useEffect, useId, useMemo, useState, useCallback, useRef } from 'react'
 import ConfirmModal from './ConfirmModal.jsx'
 import { API_BASE, fetchInventoryProducts } from '../api.js'
@@ -1400,16 +1401,16 @@ function EmployeeEditor({ employee, departments, roles, frontEndRoles = [], cloc
           {employee._existing && token && <EmployeeSessions token={token} employeeId={employee.id} onConfirm={onConfirmDelete} />}
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-            {!isOnly && (
+            {!isOnly && employee.active !== false && (
               <div className="settings-danger-zone" style={{ margin: 0 }}>
                 <button
                   type="button"
                   onClick={() => {
-                    onConfirmDelete(`Delete employee "${name || employee.id}"? This cannot be undone.`, () => onDelete(employee.id))
+                    onConfirmDelete(`Remove employee "${name || employee.id}"? They become inactive and can no longer sign in once you press Save All Changes. Their records are kept.`, () => onDelete(employee.id))
                   }}
                   className="settings-danger-btn"
                 >
-                  Delete employee
+                  Remove employee
                 </button>
               </div>
             )}
@@ -1543,21 +1544,36 @@ function RoleEditor({ role, permissionGroups, onChange, onDelete, isOnly, onConf
                   p.label.toLowerCase().includes(q) || group.label.toLowerCase().includes(q)
                 )
                 if (filtered.length === 0) return null
+                // Inventory is long: split it under the same headings as its screens.
+                let parts = [['', filtered]]
+                if (group.id === 'inventory') {
+                  const byId = new Map(filtered.map(p => [p.id, p]))
+                  parts = INVENTORY_PERMISSION_SECTIONS.map(([title, ids]) => [title, ids.map(id => byId.get(id)).filter(Boolean)])
+                  const listed = new Set(INVENTORY_PERMISSION_SECTIONS.flatMap(([, ids]) => ids))
+                  parts.push(['Other', filtered.filter(p => !listed.has(p.id))])
+                  parts = parts.filter(([, list]) => list.length)
+                }
                 return (
                   <div key={group.id} className="settings-permission-group">
                     <strong>{group.label}</strong>
-                    <div className="settings-check-grid">
-                      {filtered.map(permission => (
-                        <label key={permission.id} className="settings-check-item">
-                          <input
-                            type="checkbox"
-                            checked={permissions.includes(permission.id)}
-                            onChange={e => togglePermission(permission.id, e.target.checked)}
-                          />
-                          <span>{permission.label}</span>
-                        </label>
-                      ))}
-                    </div>
+                    {group.id === 'inventory' && <small>“View inventory module” opens every Inventory screen. To give only some screens, leave it off and tick them below.</small>}
+                    {parts.map(([title, list]) => (
+                      <div key={title} className="settings-permission-part">
+                        {title && <span>{title}</span>}
+                        <div className="settings-check-grid">
+                          {list.map(permission => (
+                            <label key={permission.id} className="settings-check-item">
+                              <input
+                                type="checkbox"
+                                checked={permissions.includes(permission.id)}
+                                onChange={e => togglePermission(permission.id, e.target.checked)}
+                              />
+                              <span>{permission.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )
               })}
@@ -3514,6 +3530,11 @@ export default function SettingsTab({ config, onSave, token }) {
   const [employees, setEmployees] = useState(() => cleanEmployees(JSON.parse(JSON.stringify(config.employees || [])), cleanRoles(config.roles)))
   const [timeClockEmployees, setTimeClockEmployees] = useState(() => JSON.parse(JSON.stringify(config.timeClockEmployees || [])))
   const [employeeSearch, setEmployeeSearch] = useState('')
+  // Removing an employee only deactivates them, so inactive ones are hidden until asked for.
+  // keptRows: switched off with the Active tick box just now, so the row stays put.
+  const [showInactive, setShowInactive] = useState(false)
+  const [keptRows, setKeptRows] = useState(() => new Set())
+  const isListed = employee => showInactive || employee.active !== false || keptRows.has(employee.id)
   const matchesEmployeeSearch = employee => {
     const q = employeeSearch.trim().toLowerCase()
     if (!q) return true
@@ -3580,7 +3601,8 @@ export default function SettingsTab({ config, onSave, token }) {
   }
 
   function deleteEmployee(id) {
-    setEmployees(list => list.filter(emp => emp.id !== id))
+    setKeptRows(rows => new Set([...rows].filter(row => row !== id)))
+    setEmployees(list => list.flatMap(emp => emp.id !== id ? [emp] : emp._existing ? [{ ...emp, active: false }] : []))
   }
 
   function addEmployee() {
@@ -4192,7 +4214,7 @@ export default function SettingsTab({ config, onSave, token }) {
                 <SectionCard
                   title="Employees"
                   subtitle="Create each staff login and assign it to one department and one access level."
-                  action={<StatusPill type="neutral">{employees.length} total</StatusPill>}
+                  action={<StatusPill type="neutral">{employees.filter(e => e.active !== false).length} active</StatusPill>}
                 >
                   <input
                     className="form-input"
@@ -4201,9 +4223,15 @@ export default function SettingsTab({ config, onSave, token }) {
                     onChange={e => setEmployeeSearch(e.target.value)}
                     style={{ marginBottom: 12 }}
                   />
+                  {employees.some(e => e.active === false) && (
+                    <label className="settings-show-inactive">
+                      <input type="checkbox" checked={showInactive} onChange={e => { setShowInactive(e.target.checked); setKeptRows(new Set()) }} />
+                      Show inactive ({employees.filter(e => e.active === false).length})
+                    </label>
+                  )}
                   <div className="settings-dept-list">
                     {employees.map((employee, index) => {
-                      if (!matchesEmployeeSearch(employee)) return null
+                      if (!isListed(employee) || !matchesEmployeeSearch(employee)) return null
                       return (
                       <EmployeeEditor
                         key={`employee_${index}`}
@@ -4212,7 +4240,10 @@ export default function SettingsTab({ config, onSave, token }) {
                         roles={roles}
                         frontEndRoles={frontEndRoles}
                         clockEmployees={timeClockEmployees}
-                        onChange={updated => setEmployees(list => list.map((emp, i) => i === index ? updated : emp))}
+                        onChange={updated => {
+                          if (updated.active === false && employee.active !== false) setKeptRows(rows => new Set(rows).add(updated.id))
+                          setEmployees(list => list.map((emp, i) => i === index ? updated : emp))
+                        }}
                         onDelete={deleteEmployee}
                         isOnly={employees.length === 1}
                         onConfirmDelete={showConfirm}
@@ -4240,8 +4271,8 @@ export default function SettingsTab({ config, onSave, token }) {
                       />
                       )
                     })}
-                    {employeeSearch.trim() && !employees.some(matchesEmployeeSearch) && (
-                      <div className="settings-help-box">No employees match "{employeeSearch.trim()}".</div>
+                    {employeeSearch.trim() && !employees.some(e => isListed(e) && matchesEmployeeSearch(e)) && (
+                      <div className="settings-help-box">No {showInactive ? '' : 'active '}employees match "{employeeSearch.trim()}".</div>
                     )}
                   </div>
                   <button type="button" onClick={addEmployee} className="settings-add-btn">+ Add Employee</button>

@@ -147,6 +147,43 @@ export function areaGeometry(map, aisle) {
   }
 }
 
+// Store aisles whose map links cannot be a walkway: the same shelf on both sides, or the
+// same side of a shelf already used by another aisle. Returns Map(aisle id → message).
+export function aisleLinkWarnings(map, aisles = []) {
+  const out = new Map()
+  if (!map) return out
+  const idx = fixtureIndex(map)
+  const walks = aisles.filter(a => a.active && a.location_type === 'STORE' && !isAreaCode(a.code) && (a.map_left || a.map_right))
+  const same = a => a.map_left && a.map_left === a.map_right
+  const list = codes => `${codes.length > 1 ? 'Aisles' : 'Aisle'} ${codes.join(' and ')}`
+  for (const a of walks.filter(same)) {
+    const name = idx.get(a.map_left)?.name || 'that shelf'
+    const beside = walks.filter(b => !same(b) && (b.map_left === a.map_left || b.map_right === a.map_left)).map(b => b.code)
+    out.set(a.id, `Both sides are ${name}. An aisle is a walkway: pick the shelf on each side of it.`
+      + (beside.length ? ` ${list(beside)} already ${beside.length > 1 ? 'walk' : 'walks'} beside it.` : ''))
+  }
+  const faces = new Map() // fixture id + which face → aisle codes
+  for (const a of walks.filter(x => !same(x))) {
+    const walk = aisleWalkway(map, a)
+    if (!walk) continue
+    for (const id of [a.map_left, a.map_right]) {
+      const f = id && idx.get(id)
+      if (!f) continue
+      const across = walk.axis === 'x' ? walk.cy - (f.rect.y0 + f.rect.y1) / 2 : walk.cx - (f.rect.x0 + f.rect.x1) / 2
+      const key = `${id}:${Math.sign(across)}`
+      faces.set(key, [...(faces.get(key) || []), { a, name: f.name }])
+    }
+  }
+  for (const users of faces.values()) {
+    if (users.length < 2) continue
+    for (const { a, name } of users) {
+      const others = users.filter(u => u.a.id !== a.id).map(u => u.a.code)
+      out.set(a.id, `${list(others)} ${others.length > 1 ? 'use' : 'uses'} the same side of ${name}.`)
+    }
+  }
+  return out
+}
+
 // A short code from a name: one word → its first letter; several → their initials (number-only words and "&" skipped).
 function codeFor(name, taken) {
   const words = String(name).replace(/\(.*?\)/g, ' ').split(/[\s/]+/).filter(w => /[A-Za-z]/.test(w) && !/\d/.test(w) && !['&', 'ft', 'the', 'and', 'of'].includes(w.toLowerCase()))
@@ -284,7 +321,7 @@ export function shelfHeights(aisle, section) {
 // Shelves are lettered from the top: with 5 shelves, shelf 5 is A and shelf 1 is E.
 function shelfLetter(shelf, count) {
   const fromTop = count - Number(shelf)
-  return fromTop >= 0 && fromTop < 26 ? String.fromCharCode(65 + fromTop) : ''
+  return fromTop >= 0 && fromTop < 26 ? String.fromCharCode(97 + fromTop) : ''
 }
 
 // "Shelf A", "3B" (aisle 3 section… as printed on the label) or "Level 2" in the warehouse.

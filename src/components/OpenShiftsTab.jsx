@@ -351,6 +351,12 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
   const [reason, setReason] = useState('Called out')
   const [note, setNote] = useState('')
   const [employeeId, setEmployeeId] = useState('')
+  // Hours the replacement works; starts as the scheduled ones.
+  const scheduled = { start: String(shift.startTime || '').slice(0, 5), end: String(shift.endTime || '').slice(0, 5) }
+  const [hours, setHours] = useState(scheduled)
+  const hoursChanged = hours.start !== scheduled.start || hours.end !== scheduled.end
+  const hoursValid = Boolean(hours.start && hours.end && hours.end > hours.start)
+  const newHours = hoursChanged ? { startTime: hours.start, endTime: hours.end } : {}
   const [osId, setOsId] = useState(null) // release created by this modal, not assigned yet
   const [conflicts, setConflicts] = useState([])
   const [overridable, setOverridable] = useState(false)
@@ -403,6 +409,7 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
 
   async function submit(e) {
     e.preventDefault()
+    if (mode !== 'open' && employeeId && !hoursValid) return setError('End time must be after start time.')
     setSaving(true)
     setError('')
     try {
@@ -412,6 +419,7 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
           coveredByEmployeeId: employeeId,
           notes: reasonText,
           notify,
+          ...(employeeId ? newHours : {}),
         })
         onAttendanceSaved?.(result.schedule)
         setDone((employeeId ? `Recorded: ${nameOf(employeeId)} covered this shift.` : `Recorded as ${reason === 'Other' ? 'Called out' : reason}.`)
@@ -427,6 +435,7 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
         const updated = await openShiftAction(token, id, 'assign', {
           employeeId,
           note: reasonText,
+          ...newHours,
           overrideConflicts: Boolean(overridable && confirmOverride),
           notify,
         })
@@ -498,6 +507,20 @@ export function ReassignShiftModal({ shift, employeeName, departmentName, employ
                   <CandidateOptions candidates={candidates} showGroups={avail.loaded} />
                 </select>
               </label>
+            )}
+            {mode !== 'open' && employeeId && (
+              <div className="tc-os-form" style={{ gap: 6 }}>
+                <div className="tc-reassign-hours">
+                  <label>From<input type="time" value={hours.start} onChange={e => { setHours(h => ({ ...h, start: e.target.value })); setError('') }} required /></label>
+                  <label>To<input type="time" value={hours.end} onChange={e => { setHours(h => ({ ...h, end: e.target.value })); setError('') }} required /></label>
+                  <strong>{hoursValid ? `${hoursBetween(hours.start, hours.end).toFixed(2)} h` : '—'}</strong>
+                </div>
+                {hoursChanged && hoursValid && (
+                  <p className="muted-small">{hours.start > scheduled.start || hours.end < scheduled.end
+                    ? (mode === 'assign' ? 'The hours left over are posted to Open Shifts.' : 'The hours left over are recorded as not covered.')
+                    : 'The schedule will show the new hours.'}</p>
+                )}
+              </div>
             )}
             {mode !== 'open' && (
               <EmailChoice checked={notify} onChange={setNotify}

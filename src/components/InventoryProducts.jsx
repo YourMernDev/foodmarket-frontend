@@ -11,6 +11,7 @@ import ProductReceiving from './ProductReceiving.jsx'
 import ProductShipping, { describeShipping } from './ProductShipping.jsx'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import { useConfirm } from './ConfirmModal.jsx'
+import { downloadCatalogExcel, downloadCatalogPdf } from '../productCatalogExport.js'
 
 const PAGE_SIZE = 50
 
@@ -412,6 +413,46 @@ export default function InventoryProducts({ session, access, adminOverride = fal
     { id: 'shipping', label: 'Shipping', render: p => describeShipping(p) || '—' },
   ].filter(Boolean))
 
+  // Download every product matching the search and filters (all pages), with the columns shown.
+  const [exporting, setExporting] = useState(null) // { kind: 'excel' | 'pdf', done, total }
+  async function exportList(kind) {
+    if (exporting || !total) return
+    if (kind === 'pdf' && total > 2000 && !await confirm(
+      `This PDF will have ${total.toLocaleString()} products and hundreds of pages, and can take a few minutes. `
+      + 'Choose a vendor or department first for a shorter one, or use Excel.\n\nMake the PDF anyway?',
+      { confirmLabel: 'Make PDF' }
+    )) return
+    setExporting({ kind, done: 0, total })
+    setError('')
+    try {
+      const products = []
+      for (let next = 1; ; next++) {
+        // 200 is the most the server sends at once.
+        const res = await fetchInventoryProducts(token, { search: query, page: next, limit: 200, department, vendor, portalOnly, multiVendor, invoice })
+        if (!res.ok) throw new Error(res.error || 'Could not load products')
+        products.push(...(res.products || []))
+        setExporting({ kind, done: products.length, total: res.total })
+        if (!res.products?.length || products.length >= res.total) break
+      }
+      const filters = [
+        vendor && { label: 'Vendor', value: vendors.find(v => String(v.pos_vendor_id) === vendor)?.name || vendor },
+        department && { label: 'Department', value: departments.find(d => String(d.id) === department)?.name || department },
+        query && { label: 'Search', value: query },
+        invoice && { label: 'Invoice', value: invoice },
+        portalOnly && { label: 'Only', value: 'Not in POS' },
+        multiVendor && { label: 'Only', value: 'Multiple vendors' },
+      ].filter(Boolean)
+      const file = { products, columns: catalogColumns.columns, filters, shippingText: describeShipping }
+      if (kind === 'excel') downloadCatalogExcel(file)
+      else await downloadCatalogPdf(file)
+    } catch (e) {
+      setError(`Download failed: ${e.message}`)
+    }
+    setExporting(null)
+  }
+  const exportLabel = (kind, label) => exporting?.kind !== kind ? label
+    : exporting.done < exporting.total ? `Loading ${exporting.done.toLocaleString()} of ${exporting.total.toLocaleString()}…` : 'Making file…'
+
   // Keep the table's Locations column in step after adding/removing spots in the detail panel.
   function updateLocationCounts(store, warehouse) {
     if (!selected) return
@@ -585,6 +626,12 @@ export default function InventoryProducts({ session, access, adminOverride = fal
               👥 Multiple vendors
             </button>
           )}
+          <button type="button" className="inv-btn" disabled={!!exporting || loading || !total} title="Download this list as an Excel file (all pages)" onClick={() => exportList('excel')}>
+            {exportLabel('excel', '⬇ Excel')}
+          </button>
+          <button type="button" className="inv-btn" disabled={!!exporting || loading || !total} title="Download this list as a PDF (all pages)" onClick={() => exportList('pdf')}>
+            {exportLabel('pdf', '⬇ PDF')}
+          </button>
         </div>
 
         {!loading && total === 0 && /^\d{8}$|^\d{12,14}$/.test(query) && !department && !vendor && !portalOnly && !multiVendor && (

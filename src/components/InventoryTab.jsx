@@ -16,6 +16,7 @@ import MeatInventory from './MeatInventory.jsx'
 import ReceivingVerify from './ReceivingVerify.jsx'
 import PosEntrySheet, { PosEntryQueue, openPosEntryTab } from './PosEntrySheet.jsx'
 import MissingItems from './MissingItems.jsx'
+import { allowedInventoryScreens } from '../inventoryAccess.js'
 import CaseLinks from './CaseLinks.jsx'
 import InventoryCount from './InventoryCount.jsx'
 import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUploadDialog.jsx'
@@ -338,8 +339,9 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
   // Details-only access (e.g. cashiers): just Products + Expiration, no costs,
   // invoices or Inventory 2 — they can only save shipping size and expiration dates.
   const canEnterDetails = access.has('inventory.productDetails.enter')
-  const detailsOnly = !adminOverride && !access.has('inventory.view') && canEnterDetails
-  const DETAILS_TABS = ['products', 'expiration', 'measurements']
+  // Without "View inventory module" only the screens a tick opens are shown (inventoryAccess.js).
+  const restricted = !adminOverride && !access.has('inventory.view') && dept !== 'manager'
+  const screens = restricted ? allowedInventoryScreens(access) : null
   const canViewAisles = adminOverride || access.has('inventory.aisles.view') || access.has('inventory.aisles.manage')
   const canManageAisles = adminOverride || access.has('inventory.aisles.manage')
   // Same rule as invCountCanDo() / invCountCanEnter() in inventory-count.php (old-style manager
@@ -347,7 +349,10 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
   const canCount = adminOverride || access.has('inventory.count.do') || access.has('inventory.count.manage') || access.has('inventory.posEntry') || dept === 'manager'
   // Same toggles as pmCanView() in product-measurements.php (seeded in permissions.js).
   const canMeasurements = adminOverride || access.has('inventory.measurements.view') || access.has('inventory.measurements.enter') || dept === 'manager'
-  const shownActive = (detailsOnly && !DETAILS_TABS.includes(active)) || ((active === 'aisles' || active === 'families') && !canViewAisles) || (active === 'count' && !canCount) || (active === 'measurements' && !canMeasurements) ? 'products' : active
+  const canViewFamilies = canViewAisles || access.has('inventory.tab.families')
+  const shownActive = restricted
+    ? (screens.includes(active) ? active : screens[0] || '')
+    : (active === 'aisles' && !canViewAisles) || (active === 'families' && !canViewFamilies) || (active === 'count' && !canCount) || (active === 'measurements' && !canMeasurements) ? 'products' : active
 
   function save(next, msg) {
     setData(next)
@@ -368,7 +373,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         {message && <span className="inv-message">{message}</span>}
       </div>
 
-      {!detailsOnly && <div className="inv-workspace-switch">
+      {(!restricted || canReceive || canEditInvoices) && <div className="inv-workspace-switch">
         {workspaces.map(workspace => (
           <button
             key={workspace.id}
@@ -381,14 +386,16 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
         ))}
       </div>}
 
-      {workspaceId === 'inventory2' && !detailsOnly ? (
+      {workspaceId === 'inventory2' && (!restricted || canReceive || canEditInvoices) ? (
         <MeatInventory session={session} canCreate={canReceive} canEdit={canReceive || canEditInvoices} />
       ) : (
         <>
-      <InventoryTabs active={shownActive} onChange={setActive} only={detailsOnly ? DETAILS_TABS : null} hide={[...(canViewAisles ? [] : ['aisles', 'families']), ...(canCount ? [] : ['count']), ...(canMeasurements ? [] : ['measurements'])]} />
+      {restricted && !screens.length
+        ? <div className="inv-panel"><p>No Inventory screens are turned on for your access level. Ask a manager (Settings → Access Levels → Inventory).</p></div>
+        : <InventoryTabs active={shownActive} onChange={setActive} only={screens} hide={restricted ? [] : [...(canViewAisles ? [] : ['aisles']), ...(canViewFamilies ? [] : ['families']), ...(canCount ? [] : ['count']), ...(canMeasurements ? [] : ['measurements'])]} />}
 
       {shownActive === 'products' && (
-        <InventoryProducts session={session} access={access} adminOverride={adminOverride} limited={detailsOnly} />
+        <InventoryProducts session={session} access={access} adminOverride={adminOverride} limited={restricted && !canManageProducts} />
       )}
       {shownActive === 'vendors' && (
         <InventoryVendors session={session} access={access} adminOverride={adminOverride} />

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import BarcodeScanner from './BarcodeScanner.jsx'
 import { fetchMissingItems, linkMissingItem, previewMissingLink, undoMissingLink, markMissingNotProduct, markMissingBulk, reopenMissingItem, uploadMissingItemPhoto, fetchMissingItemPhoto, fetchInventoryProducts } from '../api.js'
 import { prepareDocumentFile } from '../documentUpload.js'
 import { downloadMissingItemsPdf } from '../missingItemsPdf.js'
@@ -31,7 +32,7 @@ function Photo({ token, lineId, version, onOpen }) {
   return <button type="button" className="mi-thumb" onClick={() => onOpen(url)} title="Open the picture"><img src={url} alt="Item" /></button>
 }
 
-function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, onDismiss }) {
+function ItemCard({ token, it, canLink, canCapture, onChanged, onZoom, onLinked, onUndone, onDismiss }) {
   const [mode, setMode] = useState(null) // 'pos' | 'pick' | 'bulk' | 'skip' | 'confirm'
   const [kitchen, setKitchen] = useState(false)
   const [rev, setRev] = useState(null) // what linking would do (preview from the server)
@@ -45,6 +46,7 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
   const [err, setErr] = useState('')
   const [photoV, setPhotoV] = useState(0)
   const fileRef = useRef(null)
+  const [scanning, setScanning] = useState(false)
   const timer = useRef(null)
   const open = it.state === 'needs_picture' || it.state === 'ready'
   const [label, pill] = STATE[it.state] || [it.state, '']
@@ -81,6 +83,7 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
     setBusy('')
     if (!r.ok) { setErr(r.error); return }
     setRev({ how, ...r })
+    if (!r.line) { setMode('confirm'); return } // scan-only: no numbers to check
     setF({ cases: num(r.line.cases), count: num(r.line.caseCount), cost: String(Math.round(r.line.caseCost * 10000) / 10000) })
     setAck(false); setMode('confirm')
   }
@@ -108,6 +111,15 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
     if (!r.ok) { setErr(r.error); return }
     setMode(null); setRev(null)
     onLinked(it, r, { cases: c.cases, count: c.count, cost: c.cost, unit: c.unit })
+  }
+  // Scan-only: link the line as received, then reload.
+  async function linkScanned() {
+    setErr(''); setBusy('link')
+    const r = await linkMissingItem(token, it.id, rev.product.upc, rev.how)
+    setBusy('')
+    if (!r.ok) { setErr(r.error); return }
+    setMode(null); setRev(null)
+    onChanged(`Linked to ${r.product?.description || rev.product.description}`)
   }
   async function undo() {
     setErr(''); setBusy('undo')
@@ -178,6 +190,12 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
           <button type="button" className={`inv-btn ${it.state === 'needs_picture' ? 'primary' : ''}`} disabled={!!busy} onClick={() => fileRef.current?.click()}>
             {busy === 'photo' ? 'Uploading…' : it.has_photo ? '📷 Replace picture' : '📷 Add picture'}
           </button>
+          {!canLink && canCapture && (
+            <>
+              <button type="button" className="inv-btn primary" disabled={!!busy} onClick={() => { setErr(''); setScanning(true) }}>▥ Scan barcode</button>
+              <button type="button" className="inv-btn" disabled={!!busy} onClick={() => { setMode(mode === 'pos' ? null : 'pos'); setUpc(''); setErr('') }}>Type barcode</button>
+            </>
+          )}
           {canLink && <>
             <button type="button" className={`inv-btn ${it.state === 'ready' ? 'primary' : ''}`} disabled={!!busy} onClick={() => { setMode(mode === 'pos' ? null : 'pos'); setUpc(it.product_upc || it.pos_upc || ''); setErr('') }}>✓ Added in POS</button>
             <button type="button" className="inv-btn" disabled={!!busy} onClick={() => { setMode(mode === 'pick' ? null : 'pick'); setQ(''); setErr('') }}>🔗 Pick product</button>
@@ -196,13 +214,23 @@ function ItemCard({ token, it, canLink, onChanged, onZoom, onLinked, onUndone, o
 
       {mode === 'pos' && (
         <form className="mi-form" onSubmit={e => { e.preventDefault(); review(upc, 'pos') }}>
-          <label>UPC used in Markt POS
+          <label>{canLink ? 'UPC used in Markt POS' : 'Barcode on the item'}
             <input autoFocus inputMode="numeric" value={upc} onChange={e => setUpc(e.target.value)} placeholder="Scan or type the UPC" />
           </label>
-          <button className="inv-btn primary" disabled={!upc.trim() || busy === 'review'}>{busy === 'review' ? 'Checking Markt POS…' : 'Check Markt POS'}</button>
+          <button className="inv-btn primary" disabled={!upc.trim() || busy === 'review'}>{busy === 'review' ? 'Checking…' : canLink ? 'Check Markt POS' : 'Find item'}</button>
         </form>
       )}
-      {mode === 'confirm' && rev && (() => {
+      {mode === 'confirm' && rev && !rev.line && (
+        <div className="mi-form mi-confirm">
+          <div className="mi-confirm-head">Is this the item? <b>{rev.product.description}</b> <code>{rev.product.upc}</code></div>
+          <div className="mi-confirm-btns">
+            <button type="button" className="inv-btn primary" disabled={busy === 'link'} onClick={linkScanned}>{busy === 'link' ? 'Saving…' : 'Yes, save barcode'}</button>
+            <button type="button" className="inv-btn" disabled={busy === 'link'} onClick={() => { setMode(null); setRev(null); setErr('') }}>No, go back</button>
+          </div>
+        </div>
+      )}
+      {scanning && <BarcodeScanner onScan={code => { setScanning(false); setUpc(code); review(code, 'pos') }} onClose={() => setScanning(false)} allowUpload />}
+      {mode === 'confirm' && rev?.line && (() => {
         const c = calc()
         const p = rev.product
         const warns = []
@@ -376,7 +404,7 @@ export default function MissingItems({ session }) {
                   <button type="button" className="mi-group-dl" disabled={!!pdfBusy} onClick={() => makePdf([g], g.id)}>{pdfBusy === g.id ? 'Making…' : '⬇ PDF'}</button>
                 </div>
               </header>
-              {g.items.map(it => <ItemCard key={it.id} token={token} it={it} canLink={!!data.canLink} onZoom={setZoom} onChanged={t => { flash(t); load() }} onLinked={linked} onUndone={undone} onDismiss={dismiss} />)}
+              {g.items.map(it => <ItemCard key={it.id} token={token} it={it} canLink={!!data.canLink} canCapture={!!data.canCapture} onZoom={setZoom} onChanged={t => { flash(t); load() }} onLinked={linked} onUndone={undone} onDismiss={dismiss} />)}
             </section>
           ))}
         </div>

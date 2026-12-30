@@ -2455,9 +2455,10 @@ export async function fetchCostChanges(token, { from = '', to = '', search = '',
   } catch (e) { return { ok: false, error: e.message || 'Cannot reach server' } }
 }
 
-export async function fetchReceivingInvoices(token, { search = '', payment = '', invoice_status = '', delivery = '', bin = false, vendor = '', date_from = '', date_to = '', item = '' } = {}) {
+export async function fetchReceivingInvoices(token, { search = '', payment = '', invoice_status = '', delivery = '', bin = false, vendor = '', date_from = '', date_to = '', item = '', counts = false } = {}) {
   try {
     const params = new URLSearchParams()
+    if (counts) params.set('counts', '1')
     if (item) params.set('item', item)
     if (search) params.set('search', search)
     if (vendor) params.set('vendor', vendor)
@@ -3755,6 +3756,9 @@ export const fetchSignupLink = token => customersCall(token, 'signup-link')
 export const fetchPointReceipts = token => customersCall(token, 'point-receipts')
 export const awardCustomerPoints = (token, id, body) => customersCall(token, `${encodeURIComponent(id)}/award`, { method: 'POST', body })
 export const addCustomer = (token, body) => customersCall(token, '', { method: 'POST', body })
+export const savePointsLater = (token, id, body) => customersCall(token, `${encodeURIComponent(id)}/points-later`, { method: 'POST', body })
+export const fetchPointEntries = (token, customerId = '') => customersCall(token, 'point-entries', { query: customerId ? `customer=${encodeURIComponent(customerId)}` : '' })
+export const cancelPointEntry = (token, entryId) => customersCall(token, `point-entries/${entryId}/cancel`, { method: 'POST', body: {} })
 // ── Wallet loyalty card (Apple / Google Wallet — wallet.php) ──
 async function walletCall(token, path, { method = 'GET', body } = {}) {
   try {

@@ -99,7 +99,32 @@ export function AisleContents({ token, aisles, picked, onPick }) {
   )
 }
 
-// Shelf heights for the sections of one side: drag a board up or down, add or remove boards.
+// One section as staff see it on the floor: a picture of its shelves, top to bottom, and big buttons.
+function ShelfCard({ title, prefix, count, onChange }) {
+  const big = { minHeight: 48, flex: 1, fontSize: 15, fontWeight: 700, whiteSpace: "nowrap" }
+  return (
+    <div style={{ flex: "1 1 230px", maxWidth: 360, padding: 12, border: "1px solid var(--border)", borderRadius: 12, background: "var(--card, #fff)", display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+        <strong style={{ fontSize: 22 }}>{title}</strong>
+        <span style={{ fontSize: 15 }}>{count} shel{count === 1 ? "f" : "ves"}</span>
+      </div>
+      <div style={{ borderLeft: "5px solid #8a9a86", borderRight: "5px solid #8a9a86", display: "flex", flexDirection: "column", gap: 6, padding: "6px 0" }}>
+        {Array.from({ length: count }, (_, i) => (
+          <div key={i} style={{ borderBottom: "6px solid #054737", padding: "4px 8px", fontWeight: 700 }}>
+            {prefix}{String.fromCharCode(97 + i)}
+            {i === 0 && <small style={{ fontWeight: 400 }}> · top</small>}
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: "auto" }}>
+        <button type="button" className="inv-btn" style={big} aria-label={`Remove a shelf from ${title}`} disabled={count <= 1} onClick={() => onChange(-1)}>− Remove</button>
+        <button type="button" className="inv-btn primary" style={big} aria-label={`Add a shelf to ${title}`} disabled={count >= MAX_SHELVES} onClick={() => onChange(1)}>+ Add</button>
+      </div>
+    </div>
+  )
+}
+
+// Shelves for the sections of one side: a count per section, or (Adjust heights) drag each board.
 function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
   const [layout, setLayout] = useState(() => Object.fromEntries(sections.map(section => [
     section,
@@ -108,6 +133,7 @@ function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
   const [changed, setChanged] = useState(() => new Set())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [heights, setHeights] = useState(false) // show the drag-the-boards view
   const dragging = useRef(null)
   const newId = useRef(0)
 
@@ -127,6 +153,20 @@ function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
     }
     return [...shelves, { id: `new-${++newId.current}`, from: null, pos: clampHeight(Math.round(at)) }]
   })
+
+  // Sets how many shelves a section has, evenly spaced. The bottom shelves keep their numbers.
+  const spread = (shelves, count) => {
+    const existing = byHeight(shelves)
+    return Array.from({ length: count }, (_, i) => ({ ...(existing[i] || { id: `new-${++newId.current}`, from: null }), pos: Math.round((i * 1000) / count) / 10 + 4 }))
+  }
+  const limit = count => Math.max(1, Math.min(MAX_SHELVES, count))
+  const counts = sections.map(section => layout[section].length)
+  const common = counts.every(n => n === counts[0]) ? counts[0] : null
+  const stepAll = step => {
+    const count = limit((common ?? Math.max(...counts)) + step)
+    setLayout(current => Object.fromEntries(sections.map(section => [section, spread(current[section], count)])))
+    setChanged(new Set(sections))
+  }
 
   const copyToAll = source => {
     const model = byHeight(layout[source])
@@ -166,12 +206,30 @@ function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
   return (
     <div className="she">
       <div className="she-bar">
-        <span>Drag a shelf up or down. ✕ removes it.</span>
+        <span>{heights ? "Drag a shelf up or down. ✕ removes it." : "Count the shelves in front of you, then add or remove until the picture matches. Press Save."}</span>
+        <button type="button" className="inv-btn" onClick={() => setHeights(value => !value)}>{heights ? "Simple view" : "Adjust heights"}</button>
         <button type="button" className="inv-btn" onClick={onCancel} disabled={saving}>Cancel</button>
         <button type="button" className="inv-btn primary" onClick={save} disabled={saving || !changed.size}>{saving ? 'Saving…' : 'Save shelves'}</button>
       </div>
       {error && <div className="inv-alert">{error}</div>}
-      <div className="she-units">
+      {!heights && (
+        <>
+          {sections.length > 1 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 12 }}>
+              <strong>Change every section at once:</strong>
+              <button type="button" className="inv-btn" style={{ minHeight: 44 }} disabled={common !== null && common <= 1} onClick={() => stepAll(-1)}>− Remove a shelf from all</button>
+              <button type="button" className="inv-btn" style={{ minHeight: 44 }} disabled={common !== null && common >= MAX_SHELVES} onClick={() => stepAll(1)}>+ Add a shelf to all</button>
+            </div>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 14, alignItems: "stretch" }}>
+            {sections.map(section => (
+              <ShelfCard key={section} title={parseSideSection(section) ? section : `Section ${section}`} prefix={parseSideSection(section) ? section : ""} count={layout[section].length}
+                onChange={step => update(section, shelves => spread(shelves, limit(shelves.length + step)))} />
+            ))}
+          </div>
+        </>
+      )}
+      {heights && <div className="she-units">
         {sections.map(section => {
           const shelves = byHeight(layout[section])
           const sideSection = parseSideSection(section)
@@ -183,7 +241,7 @@ function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
               </strong>
               <div className="she-frame">
                 {shelves.map((shelf, index) => {
-                  const letter = String.fromCharCode(65 + shelves.length - 1 - index)
+                  const letter = String.fromCharCode(97 + shelves.length - 1 - index)
                   return (
                     <div
                       key={shelf.id}
@@ -214,7 +272,7 @@ function ShelfLayoutEditor({ token, aisle, sections, onSaved, onCancel }) {
             </div>
           )
         })}
-      </div>
+      </div>}
     </div>
   )
 }

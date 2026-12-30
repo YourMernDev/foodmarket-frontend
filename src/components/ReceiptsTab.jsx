@@ -366,17 +366,26 @@ export default function ReceiptsTab({ session, toast }) {
       </div>
 
       <div className="exp-filters">
-        <div className="exp-filter-row">
-          <div className="rcp-ranges" role="group" aria-label="Dates">
-            {RANGES.map(r => <button key={r.id} type="button" className={rangeId === r.id ? 'active' : ''} onClick={() => pickRange(r)}>{r.label}</button>)}
-          </div>
+        <div className="exp-filter-row rcp-when-row">
+          <label className="drp-field"><span>Period</span>
+            <select className="rcp-period" value={rangeId} onChange={e => pickRange(RANGES.find(r => r.id === e.target.value))}>
+              {!rangeId && <option value="">Custom dates</option>}
+              {RANGES.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
+            </select>
+          </label>
           <div className="drp-field"><span>Dates</span><DateRangePicker from={from} to={to} max={todayYmd()} presets={false} onChange={(f, t) => { if (!f) return pickRange(RANGES[0]); setRangeId(''); setRange([f, t || f]) }} /></div>
+          <div className="drp-field"><span>Time</span>
+            <div className="rcp-time">
+              <input type="time" value={times.tfrom} onChange={e => setTimes(t => ({ ...t, tfrom: e.target.value }))} aria-label="Time from" />
+              <em>to</em>
+              <input type="time" value={times.tto} onChange={e => setTimes(t => ({ ...t, tto: e.target.value }))} aria-label="Time to" />
+              {(times.tfrom || times.tto) && <button type="button" onClick={() => setTimes(t => ({ ...t, tfrom: '', tto: '' }))} aria-label="Clear time">×</button>}
+            </div>
+          </div>
         </div>
         <div className="exp-filter-row rcp-find-row">
           <ReceiptProductFilter search={searchProducts} picked={products} onChange={setProducts} />
           <label className="rcp-date"><span>Card last 4</span><input type="text" inputMode="numeric" maxLength={4} className="rcp-card4" value={card} onChange={e => setCard(e.target.value.replace(/\D/g, ''))} placeholder="1354" /></label>
-          <label className="rcp-date"><span>Time from</span><input type="time" value={times.tfrom} onChange={e => setTimes(t => ({ ...t, tfrom: e.target.value }))} /></label>
-          <label className="rcp-date"><span>to</span><input type="time" value={times.tto} onChange={e => setTimes(t => ({ ...t, tto: e.target.value }))} /></label>
         </div>
         <div className="exp-filter-row">
           <div className="rcp-search">

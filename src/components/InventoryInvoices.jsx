@@ -8,6 +8,7 @@ import DocumentUploadDialog, { RECEIVING_DOCUMENT_TYPES } from './DocumentUpload
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import ReceivingImportModal from './ReceivingImportModal.jsx'
 import ItemLinkModal from './ItemLinkModal.jsx'
+import InvoiceStatusFilter from './InvoiceStatusFilter.jsx'
 import InvoiceNeedsDates, { useInvoiceUndated, undatedCountFor } from './InvoiceNeedsDates.jsx'
 import ReceivingVerify from './ReceivingVerify.jsx'
 import PosEntrySheet, { openPosEntryTab } from './PosEntrySheet.jsx'
@@ -161,6 +162,7 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
   const [vendorFilter, setVendorFilter] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  const [statusCounts, setStatusCounts] = useState(null)
   const [vendorNames, setVendorNames] = useState([]) // every vendor seen, so the dropdown keeps its options while filtered
   const [binView, setBinView] = useState(false)   // Recycle Bin
   const [binConfirm, setBinConfirm] = useState(false)
@@ -201,8 +203,9 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
 
   const load = useCallback(async () => {
     setLoading(true)
-    const res = await fetchReceivingInvoices(token, { search: query, invoice_status: statusFilter, delivery: deliveryFilter, bin: binView, vendor: vendorFilter, date_from: dateFrom, date_to: dateTo, item: itemQuery })
+    const res = await fetchReceivingInvoices(token, { search: query, invoice_status: statusFilter, delivery: deliveryFilter, bin: binView, vendor: vendorFilter, date_from: dateFrom, date_to: dateTo, item: itemQuery, counts: true })
     if (res.ok) {
+      setStatusCounts(res.counts || null)
       setInvoices(res.invoices || [])
       setVendorNames(prev => [...new Set([...prev, ...(res.invoices || []).map(i => i.vendor_name).filter(Boolean)])].sort((a, b) => a.localeCompare(b)))
       setError('')
@@ -458,6 +461,20 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
 
   const summary = useMemo(() => buildPayableSummary(invoices), [invoices])
 
+  // The Status dropdown is one choice at a time, so picking one clears the other two.
+  const statusView = binView ? 'bin' : deliveryFilter === 'awaiting' ? 'awaiting' : statusFilter
+  function pickStatus(key) {
+    setBinView(key === 'bin')
+    setDeliveryFilter(key === 'awaiting' ? 'awaiting' : '')
+    setStatusFilter(key === 'bin' || key === 'awaiting' ? '' : key)
+  }
+  const searching = !!(vendorFilter || dateFrom || dateTo || search || itemSearch)
+  const emptyText = searching ? 'No invoices match these filters.'
+    : statusView === 'bin' ? 'The Recycle Bin is empty.'
+    : statusView === 'awaiting' ? 'No invoices are waiting for delivery.'
+    : statusView ? `No invoices are at "${statusView}".`
+    : 'No invoices received yet. Use Receive Invoice to add one.'
+
   const trackerColumns = useTableColumns('inventory-invoice-tracker', [
     { id: 'number', label: 'Invoice #', locked: true, render: inv => {
       const needDates = undatedCountFor(undated, inv.id)
@@ -539,7 +556,7 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
         </div>
       )}
 
-      <div className="inv-tracker-toolbar">
+      <div className="inv-tracker-toolbar inv-it-toolbar">
         <label className="inv-tb-field inv-tb-search"><span>Search</span>
           <input className="inv-input" value={search} onChange={e => setSearch(e.target.value)} placeholder="Invoice #, vendor…" />
         </label>
@@ -552,21 +569,15 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
             {vendorNames.map(v => <option key={v} value={v}>{v}</option>)}
           </select>
         </label>
+        <div className="inv-tb-field"><span>Status</span>
+          <InvoiceStatusFilter value={statusView} stages={INVOICE_STATUS_OPTIONS} counts={statusCounts} onChange={pickStatus} />
+        </div>
         <div className="inv-tb-field"><span>Received dates</span>
           <DateRangePicker from={dateFrom} to={dateTo} align="right" onChange={(f, t) => { setDateFrom(f || ''); setDateTo(t || '') }} />
         </div>
-        {(vendorFilter || dateFrom || dateTo || search || itemSearch) && (
-          <button type="button" className="inv-btn inv-tb-clear" onClick={() => { setSearch(''); setItemSearch(''); setVendorFilter(''); setDateFrom(''); setDateTo('') }}>Clear</button>
+        {(searching || statusView) && (
+          <button type="button" className="inv-btn inv-tb-clear" onClick={() => { setSearch(''); setItemSearch(''); setVendorFilter(''); setDateFrom(''); setDateTo(''); pickStatus('') }}>Clear</button>
         )}
-      </div>
-
-      <div className="inv-status-filter-pills">
-        <button type="button" className={!binView && statusFilter === '' && !deliveryFilter ? 'active' : ''} onClick={() => { setBinView(false); setStatusFilter(''); setDeliveryFilter('') }}>All</button>
-        <button type="button" className={deliveryFilter === 'awaiting' ? 'active' : ''} onClick={() => { setBinView(false); setStatusFilter(''); setDeliveryFilter('awaiting') }}>📦 Awaiting delivery</button>
-        {INVOICE_STATUS_OPTIONS.map(s => (
-          <button key={s} type="button" className={!binView && statusFilter === s && !deliveryFilter ? 'active' : ''} onClick={() => { setBinView(false); setStatusFilter(s); setDeliveryFilter('') }}>{s}</button>
-        ))}
-        <button type="button" className={`pill-bin${binView ? ' active' : ''}`} onClick={() => { setBinView(true); setStatusFilter(''); setDeliveryFilter('') }}>🗑 Recycle Bin</button>
       </div>
 
       {error && <div className="inv-alert" style={{ background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }}>⚠ {error}</div>}
@@ -582,7 +593,7 @@ export default function InventoryInvoices({ session, access, adminOverride = fal
           minWidth={760}
           totals={{ net: <strong>{money(invoices.reduce((t, inv) => t + (Number(inv.net_payable) || 0), 0))}</strong> }}
           totalsLabel={`Total · ${invoices.length} invoice${invoices.length === 1 ? '' : 's'}`}
-          emptyMessage="No invoices received yet. Use Receive Invoice to add one."
+          emptyMessage={emptyText}
         />
       </div>
 

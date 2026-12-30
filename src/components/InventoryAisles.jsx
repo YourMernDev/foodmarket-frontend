@@ -3,7 +3,7 @@ import { fetchAisles, saveAisle, deleteAisle, fetchStoreMap } from '../api.js'
 import { AISLE_TYPES, aisleTypeOf, normalizeAisleCode, printAisleLabels, printSectionStrips } from '../aisles.js'
 import { sanitizeFullMapDocument } from '../storeLocations.js'
 import LocationLabelPrint from './LocationLabelPrint.jsx'
-import { mapFixtureOptions, walkwayBetween, suggestWalkways, sideSections, isAreaCode, areaGeometry, suggestAreas, numberSections } from '../aisleMap.js'
+import { mapFixtureOptions, walkwayBetween, suggestWalkways, sideSections, isAreaCode, areaGeometry, suggestAreas, numberSections, aisleLinkWarnings } from '../aisleMap.js'
 
 // Inventory → Aisles: the fixed list of store aisles and warehouse racks.
 // Product Locations can only pick (or scan) one of these — nobody types a
@@ -35,6 +35,7 @@ export default function InventoryAisles({ session, canManage }) {
     return () => { alive = false }
   }, [token])
   const fixtures = useMemo(() => (storeMap ? mapFixtureOptions(storeMap) : []), [storeMap])
+  const linkWarnings = useMemo(() => aisleLinkWarnings(storeMap, aisles), [storeMap, aisles])
   const fixtureName = id => fixtures.find(x => x.id === id)?.name || id
 
   function startAdd(type) {
@@ -280,6 +281,7 @@ export default function InventoryAisles({ session, canManage }) {
                         ? <>🗺 Area: {[a.map_left, a.map_right].filter(Boolean).map(fixtureName).join(' + ')}</>
                         : <>🗺 Left: {a.map_left ? fixtureName(a.map_left) : 'nothing'} · Right: {a.map_right ? fixtureName(a.map_right) : 'nothing'}</>}</div>
                     )}
+                    {linkWarnings.has(a.id) && <div className="inv-loc-line" style={{ color: 'var(--danger)', fontWeight: 600 }}>⚠ {linkWarnings.get(a.id)}</div>}
                     <div className="inv-loc-line muted">
                       {[
                         a.sections.length ? `${t.section}s: ${a.sections.length > 6 && a.sections.every(x => /^[LR]\d+$/i.test(x)) ? `L1–L${a.sections.filter(x => x[0].toUpperCase() === 'L').length} / R1–R${a.sections.filter(x => x[0].toUpperCase() === 'R').length}` : a.sections.length > 4 && a.sections.every((x, i) => x === String(i + 1)) ? `1–${a.sections.length}` : a.sections.join(', ')}` : `No ${t.section.toLowerCase()}s`,

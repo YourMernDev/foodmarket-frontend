@@ -2027,7 +2027,9 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                       {fulfilled ? '✓' : partial ? '◐' : ''}
                     </button>
                     <span className="req-line-qty">{item.quantity} <small>{weightBased ? (requested === 1 ? 'tray' : 'trays') : ''}</small></span>
-                    <span className="req-line-name">
+                    <span className="req-line-name order-line-name">
+                      {!isOpen && item.image?.src && <img src={item.image.src} alt="" className="order-line-thumb" loading="lazy" />}
+                      <span className="order-line-text">
                       {index + 1}. {item.name}
                       {item.substitution && (
                         <span className="fulfill-sub-inline-tag" title="Scan/check the substitute, not the original UPC">
@@ -2036,6 +2038,7 @@ function OrderCard({ order, dept, view, token, canViewTotal, canViewItemPrice, c
                       )}
                       {(item.selections || []).length > 0 && <small className="req-line-note">{item.selections.map(s => `${s.label}: ${s.value}`).join(' · ')}</small>}
                       {subRecord?.status === 'pending' && <small className="req-line-note order-line-sub">Marked as out of stock</small>}
+                      </span>
                     </span>
                     <span className="req-line-meta">
                       {partial ? `${pkgs.length}/${requested}`

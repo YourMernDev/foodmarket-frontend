@@ -1197,7 +1197,7 @@ function WastageRecordView({ config, session, access, recordType }) {
               <div className="wastage-field-label">Quantity</div>
               <input className="wastage-qty-input" type="number" min="0.5" step="0.5" value={quantity} onChange={e => setQuantity(e.target.value)} />
               {isPartQuantity(quantity) && !(selectedInventoryProduct && isPerLb(selectedInventoryProduct)) && <small className="wastage-edit-error">{quantity} is not a whole number. Check it, unless this item is sold by weight.</small>}
-              {showPrices && recordType === 'DAILY_RETURN' && selectedInventoryProduct && !(Number(selectedInventoryProduct.cost) > 0) && (
+              {showPrices && recordType === 'DAILY_RETURN' && selectedInventoryProduct && 'cost' in selectedInventoryProduct && !(Number(selectedInventoryProduct.cost) > 0) && (
                 <>
                   <div className="wastage-field-label" style={{ marginTop: 10 }}>Unit Cost</div>
                   <input className="wastage-qty-input" type="number" min="0.01" step="0.01" inputMode="decimal" value={newCost} onChange={e => setNewCost(e.target.value)} placeholder="0.00" />
