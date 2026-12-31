@@ -6,7 +6,15 @@ export default function PricePopup({ item, price, weight, mode, optionalWeightAl
   const [editPrice, setEditPrice] = useState(price?.toFixed(2) || '')
   const [optionalWeight, setOptionalWeight] = useState('')
   const [reason, setReason] = useState('')
-  const inputRef = useRef(null)
+  // Built-in keypad: tablets with a barcode scanner paired never show their own keyboard.
+  const [keypadOpen, setKeypadOpen] = useState(false)
+  // The filled-in price is replaced by the first key, not added to.
+  const freshRef = useRef(true)
+  function pressKey(key) {
+    const current = freshRef.current ? '' : editPrice
+    freshRef.current = false
+    setEditPrice(key === 'clear' ? '' : formatPriceInput(key === 'back' ? editPrice.slice(0, -1) : current + key))
+  }
   // item.price is the requested unit's own per-unit price (e.g. $/kg if the
   // request line was overridden to kg), not always $/lb — the weight this
   // computes is already in that same unit, so it must be labeled with it.
@@ -26,19 +34,29 @@ export default function PricePopup({ item, price, weight, mode, optionalWeightAl
         <div className="price-popup-input-row">
           <span className="price-popup-dollar">$</span>
           <input
-            ref={inputRef}
             type="text"
-            inputMode="numeric"
+            inputMode="none"
             aria-label="Price in dollars"
             className="price-popup-input"
             value={editPrice}
-            onChange={e => setEditPrice(formatPriceInput(e.target.value))}
+            onChange={e => { freshRef.current = false; setEditPrice(formatPriceInput(e.target.value)) }}
             onFocus={e => e.target.select()}
+            onClick={() => setKeypadOpen(true)}
             onKeyDown={e => e.key === 'Enter' && canConfirm && onConfirm(p, optionalWeight ? parseFloat(optionalWeight) : null, reason.trim())}
             autoFocus
             placeholder="0.00"
           />
+          <button type="button" className="price-popup-keys-toggle" aria-label={keypadOpen ? 'Hide keyboard' : 'Show keyboard'} aria-expanded={keypadOpen} onClick={() => setKeypadOpen(open => !open)}>⌨</button>
         </div>
+        {keypadOpen && (
+          <div className="price-popup-keypad">
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', 'back'].map(key => (
+              // preventDefault keeps the price box focused, so Enter still saves.
+              <button key={key} type="button" aria-label={key === 'back' ? 'Delete' : key} onPointerDown={e => e.preventDefault()} onClick={() => pressKey(key)}>{key === 'back' ? '⌫' : key}</button>
+            ))}
+            <button type="button" className="price-popup-keypad-clear" onPointerDown={e => e.preventDefault()} onClick={() => pressKey('clear')}>Clear</button>
+          </div>
+        )}
         {optionalWeightAllowed && (
           <label className="price-popup-optional-weight" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
             Physical weight (optional, lb) — for reference only, does not affect quantity

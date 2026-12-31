@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import { fetchReceipts, fetchReceipt, fetchReceiptCustomerEmail, emailReceipt, loadReceiptTexts, refreshReceipts, fetchReceiptProducts } from '../api.js'
+import TimeSelect from './TimeSelect.jsx'
 import { formatMoney } from '../format.js'
 import { useDismiss } from '../useDismiss.js'
 import ReceiptProductFilter from './ReceiptProductFilter.jsx'
@@ -365,7 +366,7 @@ export default function ReceiptsTab({ session, toast }) {
         </div>
       </div>
 
-      <div className="exp-filters">
+      <div className="exp-filters rcp-panel">
         <div className="exp-filter-row rcp-when-row">
           <label className="drp-field"><span>Period</span>
             <select className="rcp-period" value={rangeId} onChange={e => pickRange(RANGES.find(r => r.id === e.target.value))}>
@@ -374,23 +375,24 @@ export default function ReceiptsTab({ session, toast }) {
             </select>
           </label>
           <div className="drp-field"><span>Dates</span><DateRangePicker from={from} to={to} max={todayYmd()} presets={false} onChange={(f, t) => { if (!f) return pickRange(RANGES[0]); setRangeId(''); setRange([f, t || f]) }} /></div>
-          <div className="drp-field"><span>Time</span>
-            <div className="rcp-time">
-              <input type="time" value={times.tfrom} onChange={e => setTimes(t => ({ ...t, tfrom: e.target.value }))} aria-label="Time from" />
-              <em>to</em>
-              <input type="time" value={times.tto} onChange={e => setTimes(t => ({ ...t, tto: e.target.value }))} aria-label="Time to" />
-              {(times.tfrom || times.tto) && <button type="button" onClick={() => setTimes(t => ({ ...t, tfrom: '', tto: '' }))} aria-label="Clear time">×</button>}
+          <div className="drp-field rcp-time-field"><span>Time</span>
+            <div className="rcp-times">
+              <TimeSelect value={times.tfrom} onChange={v => setTimes(t => ({ ...t, tfrom: v }))} placeholder="Time from" />
+              <em>-</em>
+              <TimeSelect value={times.tto} onChange={v => setTimes(t => ({ ...t, tto: v }))} placeholder="Time to" />
             </div>
           </div>
+          <label className="drp-field rcp-card-field"><span>Card last 4</span><input type="text" inputMode="numeric" maxLength={4} className="rcp-card4" value={card} onChange={e => setCard(e.target.value.replace(/\D/g, ''))} placeholder="1354" /></label>
         </div>
         <div className="exp-filter-row rcp-find-row">
-          <ReceiptProductFilter search={searchProducts} picked={products} onChange={setProducts} />
-          <label className="rcp-date"><span>Card last 4</span><input type="text" inputMode="numeric" maxLength={4} className="rcp-card4" value={card} onChange={e => setCard(e.target.value.replace(/\D/g, ''))} placeholder="1354" /></label>
-        </div>
-        <div className="exp-filter-row">
-          <div className="rcp-search">
-            <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Customer, cashier, total, or item text" aria-label="Search receipts" />
+          <div className="drp-field rcp-grow"><span>Product bought</span>
+            <ReceiptProductFilter search={searchProducts} picked={products} onChange={setProducts} />
           </div>
+          <label className="drp-field rcp-grow"><span>Search</span>
+            <span className="rcp-search"><input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Customer, cashier, total, or item text" aria-label="Search receipts" /></span>
+          </label>
+        </div>
+        <div className="exp-filter-row rcp-pick-row">
           <select value={filters.employee} onChange={e => setFilters(f => ({ ...f, employee: e.target.value }))} aria-label="Cashier">
             <option value="">All cashiers</option>
             {(data?.employees || []).map(e => <option key={e.name} value={e.name}>{e.name} ({e.n})</option>)}

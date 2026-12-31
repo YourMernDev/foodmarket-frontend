@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fetchPosEntry, fetchPosEntryQueue, savePosEntryPrices, markPosEntryDone, undoPosEntryDone, checkPosEntry, acceptPosEntryLine, sendPosEntryToPos, findPosEntryNewItems, sendPosEntryCorrection, markPosEntryCorrectionDone } from '../api.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
 import { BACK_END_BASE, APP_BASE } from '../frontEnd.js'
 import PosEntryItems from './PosEntryItems.jsx'
+import ItemRecent from './ItemRecent.jsx'
 import DataTable, { useTableColumns } from './DataTable.jsx'
 import DateRangePicker from './DateRangePicker.jsx'
 
@@ -95,6 +96,7 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [holdQoh, setHoldQoh] = useState(null)  // lines held because QOH already went up
+  const [historyFor, setHistoryFor] = useState(null) // lineId whose history is open in that pop-up
   const [progress, setProgress] = useState(null)  // { done, total, pct, label } while batches run
   const [prices, setPrices] = useState({})      // lineId → typed new price (string)
   const [posUpc, setPosUpc] = useState({})      // lineId → UPC used in POS (items not in POS)
@@ -490,9 +492,15 @@ export default function PosEntrySheet({ token, invoiceId, onClose, onChanged, to
                 <p className="pe-cf-lead">These {holdQoh.length === 1 ? 'item was' : 'items were'} <b>not sent</b>. Markt POS already seems to count the received units (QOH went up, or a new item already showed them):</p>
                 <table className="pe-cf-table">
                   <thead><tr><th>Item</th><th>QOH in Markt POS</th></tr></thead>
-                  <tbody>{holdQoh.map(h => (
-                    <tr key={h.lineId}><td><b>{h.description}</b></td><td>{num3(h.was)} → {num3(h.now)} <span className="pe-sub">(+{num3(h.now - h.was)}, this invoice adds +{num3(h.add)})</span></td></tr>
-                  ))}</tbody>
+                  <tbody>{holdQoh.map(h => {
+                    const upc = lines.find(l => l.lineId === h.lineId)?.upc || h.upc
+                    return (
+                      <Fragment key={h.lineId}>
+                        <tr><td><b>{h.description}</b>{upc && <button type="button" className="irc-link" onClick={() => setHistoryFor(historyFor === h.lineId ? null : h.lineId)}>{historyFor === h.lineId ? 'Hide history' : 'History'}</button>}</td><td>{num3(h.was)} → {num3(h.now)} <span className="pe-sub">(+{num3(h.now - h.was)}, this invoice adds +{num3(h.add)})</span></td></tr>
+                        {historyFor === h.lineId && upc && <tr><td colSpan={2}><ItemRecent token={token} upc={upc} /></td></tr>}
+                      </Fragment>
+                    )
+                  })}</tbody>
                 </table>
               </div>
               <ul className="pe-cf-notes">

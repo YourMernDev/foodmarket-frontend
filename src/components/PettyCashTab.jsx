@@ -303,7 +303,7 @@ function BankTripModal({ par, have, me, people, onClose, onSave, onSetPar }) {
 // Exchange pop-up (anyone counting the fund): what you put in → what you need.
 // Both must be the same amount, so the fund total never changes — only the mix.
 // Saved with your name; the next count shows any gap per bill / roll.
-function ExchangeModal({ registers, onClose, onSave }) {
+function ExchangeModal({ registers, expectedCounts, onClose, onSave }) {
   const [step, setStep] = useState(1)
   const [inCounts, setInCounts] = useState({})
   const [outCounts, setOutCounts] = useState({})
@@ -313,6 +313,10 @@ function ExchangeModal({ registers, onClose, onSave }) {
   const inTotal = totalCents(inCounts)
   const outTotal = totalCents(outCounts)
   const left = inTotal - outTotal
+  // Taking out more than the records say is in the fund — a warning only, as in Give out.
+  const overdrawn = expectedCounts
+    ? ALL_DENOMS.filter(d => (Number(outCounts[d.key]) || 0) - (Number(inCounts[d.key]) || 0) > Math.max(0, expectedCounts[d.key] || 0))
+    : []
 
   async function save() {
     setSaving(true)
@@ -351,6 +355,9 @@ function ExchangeModal({ registers, onClose, onSave }) {
               <div className={`ptc-ex-left${left === 0 ? ' even' : left < 0 ? ' over' : ''}`}>
                 {left === 0 ? `Even — ${fmt(inTotal)} in, ${fmt(outTotal)} out` : left > 0 ? `Still ${fmt(left)} to pick` : `${fmt(-left)} too much — take less`}
               </div>
+              {overdrawn.length > 0 && (
+                <div className="ptc-warn">The records say the fund has fewer {overdrawn.map(d => rowLabel(d, d.group).toLowerCase()).join(', ')} than you are taking out. You can still save it — the next count will show the real amount.</div>
+              )}
               <DenomGrid counts={outCounts} setCounts={setOutCounts} />
               <label className="ptc-field">
                 <span>Register (optional)</span>
@@ -888,7 +895,7 @@ export default function PettyCashTab({ session, toast }) {
           onPlainAmount={() => { setSetInput(setAmount === null ? '' : String(setAmount / 100)); setEditingSet(true) }} />
       )}
       {moveDir === 'ex' && (
-        <ExchangeModal registers={data?.registers} onClose={() => setMoveDir(null)} onSave={saveMove} />
+        <ExchangeModal registers={data?.registers} expectedCounts={expectedCounts} onClose={() => setMoveDir(null)} onSave={saveMove} />
       )}
       {moveDir === 'bank' && (
         <BankTripModal par={parCounts} have={expectedCounts} me={data?.me} people={data?.people} onClose={() => setMoveDir(null)} onSave={saveMove}

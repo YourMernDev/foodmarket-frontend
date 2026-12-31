@@ -170,6 +170,7 @@ const SPECS = {
         { key: 'inv', label: 'INVOICE / VENDOR', w: 38, align: 'left', wrap: true, value: r => `#${text(r.invoice_number)} ${text(r.vendor_name)}` },
         { key: 'item', label: 'ITEM', align: 'left', wrap: true, value: r => `${text(r.description)} · ${[r.item_code, r.product_upc].filter(Boolean).join(' · ')}${Number(r.free_cases) > 0 ? ` (${formatQuantity(r.cases_received)} + ${formatQuantity(r.free_cases)} free)` : ''}` },
         { key: 'unit', label: 'UNIT COST', w: 18, align: 'right', value: r => money(r.cost_per_unit) },
+        { key: 'poscost', label: 'POS COST', w: 18, align: 'right', value: r => money(r.current_cost), danger: r => r.pos_cost_state === 'not_entered' || r.pos_cost_state === 'done_differs' },
         { key: 'rthen', label: 'RETAIL THEN', w: 19, align: 'right', value: r => money(r.retail_at_receiving) },
         { key: 'mthen', label: 'MARGIN THEN', w: 18, align: 'right', value: r => pct(r.margin_at_receiving), danger: true },
         { key: 'rnow', label: 'RETAIL NOW', w: 19, align: 'right', value: r => money(r.current_retail) },

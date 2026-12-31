@@ -123,11 +123,25 @@ const lineStatus = l => isFixedLine(l) ? { label: 'Margin fixed', cls: 'pc-badge
 const num = v => (v === null || v === undefined || v === '' ? null : Number(v))
 const marginCell = (v, dept) => <span className={num(v) !== null && Number(v) < lowMarginLimit(dept) ? 'pc-low-margin' : undefined}>{pct(v)}</span>
 
+// Invoice unit cost against the cost Markt POS had at the last sync.
+const POS_COST_STATE = {
+  match: { label: 'Matches invoice', cls: 'pc-badge ok' },
+  not_entered: { label: 'POS entry not done', cls: 'pc-badge bad' },
+  done_differs: { label: 'Marked done, still differs', cls: 'pc-badge bad' },
+  newer_invoice: { label: 'Newer invoice since', cls: 'pc-badge' },
+}
+const posCostCell = l => {
+  const st = POS_COST_STATE[l.pos_cost_state]
+  return <>{money(l.current_cost)}{st && <small><span className={st.cls}>{st.label}</span></small>}</>
+}
+const costDiffers = l => l.pos_cost_state === 'not_entered' || l.pos_cost_state === 'done_differs'
+
 const LOW_COLUMNS = [
   { id: 'received', label: 'Received', width: 112, nowrap: true, sortValue: l => l.received_date, render: l => dateUS(l.received_date) },
   { id: 'invoice', label: 'Invoice', width: 200, sortValue: l => l.invoice_number, render: l => <><strong>#{l.invoice_number || '—'}</strong><small>{l.vendor_name || ''}</small></> },
   { id: 'item', label: 'Item', locked: true, sortValue: l => l.description, render: l => <><ItemLink upc={l.product_upc}>{l.description || '—'}</ItemLink><small>{[l.item_code, l.product_upc, l.department].filter(Boolean).join(' · ')}</small></> },
   { id: 'cost', label: 'Unit cost', align: 'right', width: 112, sortValue: l => num(l.cost_per_unit), render: l => <>{money(l.cost_per_unit)}{Number(l.free_cases) > 0 && <small className="inv-free-note">+ {qty(l.free_cases)} free case{Number(l.free_cases) === 1 ? '' : 's'}</small>}</> },
+  { id: 'posCost', label: 'POS cost', align: 'right', width: 176, sortValue: l => num(l.current_cost), render: posCostCell },
   { id: 'retailThen', label: 'Retail then', align: 'right', width: 124, sortValue: l => num(l.retail_at_receiving), render: l => money(l.retail_at_receiving) },
   { id: 'marginThen', label: 'Margin then', align: 'right', width: 128, sortValue: l => num(l.margin_at_receiving), render: l => marginCell(l.margin_at_receiving, l.department) },
   { id: 'retailNow', label: 'Retail now', align: 'right', width: 120, sortValue: l => num(l.current_retail), render: l => money(l.current_retail) },
@@ -317,7 +331,7 @@ function LowMarginReportInner({ session }) {
       </div>
       <p className="pc-intro">
         Items under 30% margin (dairy: 25%) on received invoices, compared with today's Markt POS retail. Pick a period, then narrow it by vendor,
-        invoice or department. Once the price is changed in the POS and the margin reaches its minimum (30%, dairy 25%), the item leaves this list after the next sync and is kept under <em>History</em>.
+        invoice or department. <em>POS cost</em> is what Markt POS had at the last sync; a red tag means it does not match the invoice cost. Once the price is changed in the POS and the margin reaches its minimum (30%, dairy 25%), the item leaves this list after the next sync and is kept under <em>History</em>.
       </p>
       <div className="pc-toolbar">
         <label className="drp-field"><span>Period</span>
@@ -360,6 +374,9 @@ function LowMarginReportInner({ session }) {
         <div className="pc-cols">{cols.menu}</div>
       </div>
       {!loading && <div className="pc-summary">{shown.length} item{shown.length === 1 ? '' : 's'} on {invoiceCount} invoice{invoiceCount === 1 ? '' : 's'} · received {periodLabel}{lines.length >= 5000 ? ' (first 5,000 — pick a shorter period)' : ''}</div>}
+      {!loading && shown.some(costDiffers) && (
+        <div className="inv-alert">⚠ {shown.filter(costDiffers).length} of these: Markt POS does not have the invoice cost. Open the invoice’s POS Entry sheet and press “Check again” to compare with Markt POS right now.</div>
+      )}
       {error && <div className="inv-alert">{error}</div>}
       {loading ? <div className="pc-summary">Loading…</div> : <LowTable columns={cols.columns} rows={shown} empty={emptyText} />}
       {keeping && <KeepPriceModal line={keeping} onSave={keepPrice} onClose={() => setKeeping(null)} />}
