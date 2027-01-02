@@ -89,6 +89,7 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved, reopen
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [find, setFind] = useState('')
 
   useEffect(() => {
     let stop = false
@@ -114,7 +115,7 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved, reopen
       case_cost: p.cost != null ? String(Math.round(Number(p.cost) * pack * 100) / 100) : '', damage_units: '0',
       remove: false, locked: false, refs: [], orig: null,
     }])
-    setPicking(null); setPreview(null)
+    setPicking(null); setPreview(null); setFind('')
   }
   function changeProduct(key, p) {
     setLine(key, { product_upc: p.upc, description: p.description || p.upc })
@@ -157,6 +158,10 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved, reopen
   }
 
   const t = preview?.totals
+  // The search only hides cards: every line is still saved, and keeps its number.
+  const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const matches = l => words.every(w => `${l.description} ${l.product_upc}`.toLowerCase().includes(w))
+  const found = words.length ? lines.filter(matches).length : lines.length
   const box = (
       <div className={`ic${page ? ' ic-page' : ''}`}>
         <div className="ic-head">
@@ -177,7 +182,13 @@ export default function InvoiceCorrect({ token, detail, onClose, onSaved, reopen
                 to the POS Entry sheet (e.g. 10 → 12 cases = QOH +2). Retail prices are never changed.
               </p>
               <div className="ic-section">Items ({lines.length})</div>
+              <div className="ic-find">
+                <input type="search" value={find} onChange={e => setFind(e.target.value)} placeholder="Search item name or UPC" aria-label="Search items on this invoice" />
+                {words.length > 0 && <span>{found} of {lines.length}</span>}
+              </div>
+              {!found && <div className="ic-muted">No item on this invoice matches. Use “+ Add a line” to add one.</div>}
               {lines.map((l, idx) => {
+                if (words.length && !matches(l)) return null
                 const units = ((Number(l.cases_received) || 0) + (Number(l.free_cases) || 0)) * (Number(l.case_count) || 0)
                 const canDelete = !l.locked && !l.refs.length
                 return (

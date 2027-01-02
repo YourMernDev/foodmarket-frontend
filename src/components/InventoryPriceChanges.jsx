@@ -7,6 +7,7 @@ import { usePersistedView } from '../persistedView.js'
 import { lowMarginLimit } from '../marginListOpen.js'
 import { downloadReportPdf } from '../priceReportsPdf.js'
 import { ItemHistoryProvider, ItemLink, ItemHistoryView, PeriodCompare } from './PriceHistoryCompare.jsx'
+import SearchSelect from './SearchSelect'
 
 // Inventory → Low Margin and Inventory → Price Changes.
 // Prices are changed in Markt POS, not in the portal.
@@ -70,7 +71,7 @@ const FOLLOWUP_STATUS = {
 // Still low = under the minimum on today's POS retail. Price kept = left low on purpose, with a reason.
 // History = today's POS retail reaches the minimum (30%, dairy 25%).
 const STATUS_CHIPS = [['low', 'Still low'], ['kept', 'Price kept'], ['fixed', 'History (fixed)']]
-const KEEP_REASONS = ['Competitive item', 'Promo / sale item', 'Good sales history', 'Exceptional item', 'Other']
+const KEEP_REASONS = ['Competitive item', 'Promo / sale item', 'Good sales history', 'Exceptional item', 'Margin OK: item above $15', 'Other']
 const isFixedLine = l => l.current_margin !== null && l.current_margin !== undefined && Number(l.current_margin) >= lowMarginLimit(l.department)
 const isKeptLine = l => !!l.keep && !isFixedLine(l)
 const lineGroup = l => (isFixedLine(l) ? 'fixed' : l.keep ? 'kept' : 'low')
@@ -348,12 +349,9 @@ function LowMarginReportInner({ session }) {
             {vendorOptions.map(o => <option key={o.value} value={o.value}>{o.label} ({o.count})</option>)}
           </select>
         </label>
-        <label className="drp-field"><span>Invoice #</span>
-          <select data-two-line value={invoice} onChange={e => setInvoice(e.target.value)} disabled={!invoiceOptions.length}>
-            <option value="">All invoices ({invoiceOptions.length})</option>
-            {invoiceOptions.map(o => <option key={o.value} value={o.value}>{o.label} ({o.count})</option>)}
-          </select>
-        </label>
+        <div className="drp-field"><span>Invoice #</span>
+          <SearchSelect value={invoice} onChange={setInvoice} options={invoiceOptions} allLabel="All invoices" disabled={!invoiceOptions.length} emptyText="No invoice matches" />
+        </div>
         <label className="drp-field"><span>Department</span>
           <select value={department} onChange={e => setDepartment(e.target.value)} disabled={!deptOptions.length}>
             <option value="">All departments</option>
