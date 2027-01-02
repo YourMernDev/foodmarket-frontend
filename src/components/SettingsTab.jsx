@@ -7,6 +7,7 @@ import { clearSavedSession } from '../session.js'
 import { parseBarcode } from '../barcode.js'
 import { CATALOG_UNITS, WEIGHT_UNITS, getCatalogUnit, getCatalogUnitPrice, normalizeCatalog, unitLabel, unitPriceLabel } from '../catalog.js'
 import { useRegisterGlobalSave } from '../globalSave.js'
+import { workspaceOrderDepts } from '../salesOrders.js'
 import { seedMeasurementPermissions } from '../permissions.js'
 
 const COLORS = ['#f97316','#10b981','#3b82f6','#8b5cf6','#ef4444','#f59e0b','#06b6d4','#ec4899','#84cc16','#6366f1']
@@ -3341,7 +3342,7 @@ function SystemSection() {
 
 const INV_NAMES_KEY = 'orvion_inventory_workspace_names'
 
-function InventoryWorkspacesSection({ workspaces, onChange, onSave }) {
+function InventoryWorkspacesSection({ workspaces, departments, onChange, onSave }) {
   function updateWorkspace(id, patch) {
     onChange(workspaces.map(workspace => workspace.id === id ? { ...workspace, ...patch } : workspace))
   }
@@ -3374,8 +3375,24 @@ function InventoryWorkspacesSection({ workspaces, onChange, onSave }) {
         ))}
       </div>
 
+      {workspaces.filter(workspace => workspace.id === 'inventory2').map(workspace => {
+        const chosen = workspaceOrderDepts(workspace)
+        return (
+          <fieldset key={workspace.id} className="so-depts">
+            <legend className="form-label">{workspace.name}: take purchase orders from</legend>
+            {departments.map(dept => (
+              <label key={dept.id}>
+                <input type="checkbox" checked={chosen.includes(dept.id)}
+                  onChange={e => updateWorkspace(workspace.id, { orderDepts: e.target.checked ? [...chosen, dept.id] : chosen.filter(id => id !== dept.id) })} />
+                {dept.name}
+              </label>
+            ))}
+          </fieldset>
+        )
+      })}
+
       <div className="settings-help-box" style={{ marginTop: 14 }}>
-        Inventory 1 uses the current grocery/vendor invoice workflow. Inventory 2 is reserved for the meat department workflow and will stay blank until that workflow is designed.
+        When the Office makes a purchase order from one of these departments' vendor requests, its invoice is recorded in that inventory. Purchase orders for the other inventory page are not available yet.
       </div>
 
       <div className="settings-actions-row" style={{ marginTop: 16 }}>
@@ -4163,6 +4180,7 @@ export default function SettingsTab({ config, onSave, token }) {
             <InventoryWorkspacesSection
               workspaces={inventoryWorkspaces}
               onChange={setInventoryWorkspaces}
+              departments={depts}
               onSave={handleSave}
             />
           )}

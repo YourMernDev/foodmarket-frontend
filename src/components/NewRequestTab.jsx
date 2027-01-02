@@ -432,7 +432,7 @@ export default function NewRequestTab({ dept, config, token, onSubmitted }) {
             {/* Vendor panels stay mounted (hidden when inactive) so switching catalogs keeps each cart. */}
             {vendorCatalogs.map(c => (
               <div key={c.vendor_id} hidden={activeCatalog !== c.vendor_id}>
-                <VendorRequestPanel catalog={c} token={token} onSubmitted={onSubmitted} />
+                <VendorRequestPanel catalog={c} token={token} onSubmitted={onSubmitted} allowCustom={dept?.id === 'meat'} />
               </div>
             ))}
             {showVendorCatalog ? null : !destinations.length ? (

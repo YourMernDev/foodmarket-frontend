@@ -5,14 +5,17 @@ import ConfirmModal from './ConfirmModal.jsx'
 import BarcodeScanner from './BarcodeScanner.jsx'
 import PricePopup from './PricePopup.jsx'
 import PricingModeConfirmPopup from './PricingModeConfirmPopup.jsx'
-import { updateRequisition, deleteRequisitionPhoto, fetchRequisitionFulfillmentPackages, createRequisitionFulfillmentPackage, voidRequisitionFulfillmentPackage, addRequisitionItem, setRequisitionItemRemoved, resolveRequisitionScan, API_BASE, fetchRequisitionAttachments, deleteRequisitionAttachment, viewRequisitionAttachment, uploadRequisitionAttachment } from '../api.js'
+import { updateRequisition, deleteRequisitionPhoto, fetchRequisitionFulfillmentPackages, createRequisitionFulfillmentPackage, voidRequisitionFulfillmentPackage, addRequisitionItem, setRequisitionItemRemoved, resolveRequisitionScan, API_BASE, fetchRequisitionAttachments, deleteRequisitionAttachment, viewRequisitionAttachment, uploadRequisitionAttachment, fetchMeatVendorEmailData, fetchInventoryVendors, removeSalesOrder } from '../api.js'
 import { prepareDocumentFile } from '../documentUpload.js'
-import { legacyAdmin } from '../permissions.js'
+import { canManageRequestCatalog, legacyAdmin } from '../permissions.js'
 import { buildRequisitionPdf } from '../requisitionPdf.js'
+import { buildVendorOrderPdf } from '../vendorOrderPdf.js'
 import { getBarcodeAliases, useHardwareScanBuffer } from '../barcode.js'
 import { CATALOG_UNITS, getCatalogFulfillmentType, getCatalogUnit, getCatalogUnitPrice, normalizeCatalog, unitLabel } from '../catalog.js'
 import MeatRequestOfficePanel from './MeatRequestOfficePanel.jsx'
-import { isMeatRequest, meatOfficeStatus, meatOrderLines, meatUnitLabel, canProcessMeatRequests, vendorDisplayName, vendorRequestKind } from '../meatRequest.js'
+import SalesOrdersList, { SalesOrderBox, SalesOrderForm } from './SalesOrders.jsx'
+import { canRecordOrderInvoice, orderWorkspace } from '../salesOrders.js'
+import { isMeatRequest, meatOfficeStatus, meatOrderLines, meatUnitLabel, vendorEmailLines, quantityPhrase, formatLongDate, canProcessMeatRequests, vendorDisplayName, vendorRequestKind } from '../meatRequest.js'
 
 const BADGE = { pending: 'badge-pending', progress: 'badge-progress', fulfilled: 'badge-fulfilled', declined: 'badge-urgent', archived: 'badge-done', trash: 'badge-done' }
 const BADGE_LABEL = { pending: 'Pending', progress: 'In Progress', fulfilled: 'Fulfilled', declined: 'Declined', archived: 'Archived', trash: 'Trash', deleted: 'Trash' }
@@ -354,6 +357,7 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
   const [selected, setSelected] = useState(() => new Set())
   const [bulkStatus, setBulkStatus] = useState('')
   const [confirm, setConfirm] = useState(null) // { message, onConfirm, danger? }
+  const [orderForm, setOrderForm] = useState(null) // { type, req } — see SalesOrderForm
 
   // Deep link /requisitions?req=<id> (e.g. "Related Requisition" in Email
   // Vendor): switch to the view holding that request, open it in the drawer,
@@ -565,6 +569,60 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
     doc.save(filename)
   }
 
+  // The order Office sends to the vendor (vendorOrderPdf.js): order quantities,
+  // prices and vendor contact. Lines Office set to 0 are left out, as in the email.
+  const canInvoiceOrders = canRecordOrderInvoice(dept, access)
+  const canSeeSalesOrders = canProcessMeatRequests(dept, access) || canInvoiceOrders
+
+  // The request's purchase order, or the button that makes one (Office only).
+  function salesOrderBox(req) {
+    if (!req.sales_order && isMeatRequest(req) && !orderWorkspace(config, req.from_dept)) return null
+    return <SalesOrderBox req={req} config={config} canProcess={canProcessMeatRequests(dept, access, req)} canInvoice={canInvoiceOrders} token={token} toast={toast} onAction={type => {
+      if (type !== 'remove') { setOrderForm({ type, req }); return }
+      setConfirm({
+        message: `Remove purchase order ${req.sales_order.number}? REQ-${req.id} stays open, and you can make a new purchase order for it.`,
+        confirmLabel: 'Remove',
+        onConfirm: async () => {
+          const res = await removeSalesOrder(token, req.sales_order.id)
+          if (res.ok) toast?.success(`${req.sales_order.number} removed`)
+          else toast?.error(res.error)
+          onRefresh()
+        },
+      })
+    }} />
+  }
+
+  async function downloadVendorOrderPdf(req) {
+    const lines = vendorEmailLines(req)
+    if (!lines.length) { toast?.error('This order has no items to send'); return }
+    // Contact details come from Inventory → Vendors; the PDF still works without them.
+    const res = await fetchMeatVendorEmailData(token, req.id)
+    const contact = res.ok ? res.data.vendor_contact : null
+    const vendors = contact?.pos_vendor_id ? await fetchInventoryVendors(token) : null
+    const phone = vendors?.vendors?.find(vendor => String(vendor.pos_vendor_id) === String(contact.pos_vendor_id))?.phone || ''
+    try {
+      const { doc, filename } = await buildVendorOrderPdf({
+        config,
+        number: req.sales_order?.number || `REQ-${req.id}`,
+        orderDate: formatLongDate(new Date()),
+        neededBy: formatLongDate(req.needed_by),
+        reference: req.reference_number || '',
+        vendor: { name: vendorDisplayName(req.vendor_name), contactName: contact?.contact_name || '', phone, email: contact?.emails?.join(', ') || '' },
+        lines: lines.map(line => ({
+          name: line.name,
+          itemCode: line.itemCode,
+          quantity: Number(line.orderQuantity),
+          quantityText: quantityPhrase(line.orderQuantity, line.orderUnit),
+          unitPrice: line.unitPrice === '' ? null : Number(line.unitPrice),
+          notes: line.vendorNotes,
+        })),
+      })
+      doc.save(filename)
+    } catch (error) {
+      toast?.error(`Could not create the vendor PDF. ${error?.message || ''}`)
+    }
+  }
+
   const availableReqs = useMemo(() => reqs.filter(req => req.status !== 'permanent_deleted'), [reqs])
 
   const filteredReqs = useMemo(() => {
@@ -602,7 +660,11 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
   const sentCurrent = sentReqs.filter(r => !['fulfilled', 'declined', 'archived', 'trash', 'deleted'].includes(r.status))
   const sentDeclined = sentReqs.filter(r => r.status === 'declined')
   const sentDone = sentReqs.filter(r => r.status === 'fulfilled')
-  const visibleReqs = view === 'active' ? current : view === 'fulfilled' ? done : view === 'archived' ? archived : view === 'sent' ? sentReqs : trash
+  // Finished vendor orders (Kelly's, Imperial Dade, …). They also stay in Fulfilled,
+  // which mixes them with regular, rejected and cancelled requests.
+  const finishedOrders = (isAdminView || isOfficeView ? mainReqs : [...new Set([...mainReqs, ...sentReqs])])
+    .filter(r => r.status === 'fulfilled' && isMeatRequest(r) && r.office_status === 'completed')
+  const visibleReqs = view === 'active' ? current : view === 'finished' ? finishedOrders : view === 'fulfilled' ? done : view === 'archived' ? archived : view === 'sent' ? sentReqs : trash
 
   function updateFilter(key, value) {
     setFilters(f => ({ ...f, [key]: value, ...(key === 'date' && value !== 'custom' ? { fromDate: '', toDate: '' } : {}) }))
@@ -1440,6 +1502,7 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
               )}
             </div>
             {(req.description || req.notes) && <div className="req-notes">"{req.description || req.notes}"</div>}
+            {salesOrderBox(req)}
           </div>
         ) : isMeatRequest(req) ? (
           <MeatRequestOfficePanel
@@ -1450,6 +1513,8 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
             toast={toast}
             onSaved={onRefresh}
             draftStore={meatOrderDraftsRef.current}
+            onDownloadOrder={downloadVendorOrderPdf}
+            salesOrderBox={salesOrderBox(req)}
           />
         ) : (
           <div className="request-detail-block">
@@ -1899,7 +1964,9 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
           )}
           <div className="req-footer-row">
             {(() => {
-              const more = [{ id: 'pdf', label: 'Download PDF', run: () => downloadRequestPdf(req) }]
+              const vendorOrder = isMeatRequest(req)
+              const more = [{ id: 'pdf', label: vendorOrder ? 'Download request PDF' : 'Download PDF', run: () => downloadRequestPdf(req) }]
+              if (vendorOrder && canProcessMeatRequests(dept, access, req)) more.unshift({ id: 'vendor-pdf', label: 'Download vendor PDF', run: () => downloadVendorOrderPdf(req) })
               if (kind === 'item' && !isMeatRequest(req) && canCheckOff && ['pending', 'progress'].includes(req.status) && deliveredCount > 0 && fullyDeliveredCount < totalItemCount) more.push({ id: 'partial', label: 'Finish partially', run: () => { setPartialFinishOpen(true); setPartialWarning(null); setDeclineOpen(false) } })
               if (canDecline) more.push({ id: 'decline', label: 'Decline request', danger: true, run: () => setDeclineOpen(true) })
               if (action === 'undecline') more.push({ id: 'undecline', label: 'Undo decline', run: undoDecline })
@@ -2176,9 +2243,12 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
   const railTiles = [
     { id: 'active', label: 'Current', count: current.length, big: true },
     { id: 'fulfilled', label: 'Fulfilled', count: done.length, icon: railIcon(<><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.5 2.5L16 9.5" /></>) },
+    { id: 'finished', label: 'Finished Orders', count: finishedOrders.length, icon: railIcon(<><path d="M3 7l9-4 9 4v10l-9 4-9-4z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></>) },
+    canSeeSalesOrders && { id: 'orders', label: 'Purchase Orders', count: reqs.filter(r => r.sales_order && !['fulfilled', 'declined', 'archived', 'trash', 'deleted', 'permanent_deleted'].includes(r.status)).length, icon: railIcon(<><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" /><path d="M9 8h6M9 12h6" /></>) },
     !isAdminView && !isOfficeView && { id: 'sent', label: 'Sent', count: sentCurrent.length, icon: railIcon(<path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />) },
     isAdminView && canArchive && { id: 'archived', label: 'Archived', count: archived.length, icon: railIcon(<><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" /></>) },
     isAdminView && canTrash && { id: 'trash', label: 'Trash', count: trash.length, icon: railIcon(<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />) },
+    canManageRequestCatalog(dept, access) && { id: 'settings', label: 'Settings', run: () => navigate('/requisitions/settings'), icon: railIcon(<><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>) },
   ].filter(Boolean)
 
   // On wide screens the drawer is docked beside the board (no backdrop), so
@@ -2241,15 +2311,17 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
         <ConfirmModal
           message={confirm.message}
           danger={confirm.danger}
-          confirmLabel={confirm.danger ? 'Delete' : 'Yes, proceed'}
+          confirmLabel={confirm.confirmLabel || (confirm.danger ? 'Delete' : 'Yes, proceed')}
           onConfirm={() => { confirm.onConfirm(); setConfirm(null) }}
           onCancel={() => setConfirm(null)}
         />
       )}
+      {orderForm && <SalesOrderForm type={orderForm.type} row={orderForm.req} order={orderForm.req.sales_order || null} config={config} token={token} toast={toast}
+        onClose={() => setOrderForm(null)} onDone={() => { setOrderForm(null); onRefresh() }} />}
       <div className="req-kds-shell">
       <nav className="req-rail" aria-label="Request views">
         {railTiles.map(t => (
-          <button key={t.id} type="button" className={`req-rail-tile${view === t.id ? ' active' : ''}`} onClick={() => setView(t.id)} aria-pressed={view === t.id}>
+          <button key={t.id} type="button" className={`req-rail-tile${view === t.id ? ' active' : ''}`} onClick={() => (t.run ? t.run() : setView(t.id))} aria-pressed={view === t.id}>
             {t.big
               ? <span className="req-rail-big">{t.count}</span>
               : <span className="req-rail-icon">{t.icon}{t.count > 0 && <span className="req-rail-badge">{t.count}</span>}</span>}
@@ -2258,6 +2330,10 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
         ))}
       </nav>
       <div className="req-kds-main">
+      {view === 'orders' ? (
+        <SalesOrdersList token={token} config={config} toast={toast} canInvoice={canInvoiceOrders} refreshKey={reqs} onInvoiced={onRefresh}
+          onOpenRequest={id => { const found = reqs.find(r => r.id === id); if (found) setOpenReq(found); else toast?.error(`REQ-${id} is too old to show here`) }} />
+      ) : <>
       {isOfficeView && <div className="req-office-views" role="group" aria-label="Office request views">
         <button type="button" className={`btn ${effectiveOfficeScope === 'incoming' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={effectiveOfficeScope === 'incoming'} onClick={() => changeOfficeScope('incoming')}>Incoming to Office</button>
         <button type="button" className={`btn ${effectiveOfficeScope === 'sent' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={effectiveOfficeScope === 'sent'} onClick={() => changeOfficeScope('sent')}>Sent by Office</button>
@@ -2329,7 +2405,8 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
           )}
         </>
       )}
-      {(!isAdminView || view === 'fulfilled') && <Section label="Fulfilled" items={done} />}
+      {view === 'finished' && <Section label="Finished Orders" items={finishedOrders} />}
+      {(view === 'fulfilled' || (!isAdminView && view !== 'finished')) && <Section label="Fulfilled" items={done} />}
       {view === 'fulfilled' && <Section label="Declined" items={declinedReqs} />}
       {!isAdminView && view === 'sent' && (
         <>
@@ -2342,17 +2419,18 @@ export default function RequisitionsTab({ reqs, dept, access, config, token, onR
       {isAdminView && view === 'trash' && <Section label="Trash" items={trash} />}
       {isAdminView && !visibleReqs.length && filteredReqs.length > 0 && (
         <div className="empty-state">
-          <div className="empty-title">{view === 'active' ? 'No current requests' : view === 'fulfilled' ? 'No fulfilled requests' : view === 'archived' ? 'No archived requests' : 'Trash is empty'}</div>
+          <div className="empty-title">{view === 'active' ? 'No current requests' : view === 'finished' ? 'No finished orders' : view === 'fulfilled' ? 'No fulfilled requests' : view === 'archived' ? 'No archived requests' : 'Trash is empty'}</div>
           <div className="empty-sub">Change the view above to see other requests</div>
         </div>
       )}
       {!isAdminView && view !== 'sent' && !visibleReqs.length && filteredReqs.length > 0 && (
         <div className="empty-state">
-          <div className="empty-title">{view === 'fulfilled' ? 'No fulfilled incoming requests' : 'No current incoming requests'}</div>
+          <div className="empty-title">{view === 'finished' ? 'No finished orders' : view === 'fulfilled' ? 'No fulfilled incoming requests' : 'No current incoming requests'}</div>
           <div className="empty-sub">Use Sent to track requests your department created</div>
         </div>
       )}
 
+      </>}
       <Drawer />
       </div>
       </div>

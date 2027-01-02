@@ -45,6 +45,8 @@ function OfficeStatusPicker({ id, value, onChange, disabled }) {
   </div>
 }
 
+const formatMoney = value => Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 })
+
 function formatDate(value, withTime = false) {
   if (!value) return '—'
   const text = String(value)
@@ -65,13 +67,14 @@ function formatDate(value, withTime = false) {
 // happens there), plus the Vendor Email History of every send attempt.
 // draftStore (owned by RequisitionsTab) keeps an in-progress edit alive when
 // the card remounts on a parent re-render (dashboard polling).
-export default function MeatRequestOfficePanel({ req, deptName, canProcess, token, onSaved, toast, draftStore }) {
+export default function MeatRequestOfficePanel({ req, deptName, canProcess, token, onSaved, toast, draftStore, onDownloadOrder, salesOrderBox = null }) {
   const navigate = useNavigate()
   const status = meatOfficeStatus(req)
   const lines = meatOrderLines(req)
   const isArchivedOrTrash = ['archived', 'trash', 'deleted'].includes(req.status)
   const canEditOrder = canProcess && !isArchivedOrTrash && MEAT_EDITABLE_STATUSES.has(status.value)
   const anyAdjusted = lines.some(line => line.adjusted || line.vendorNotes)
+  const anyPriced = lines.some(line => line.unitPrice !== '')
 
   const saved = draftStore?.[req.id]
   const [editing, setEditingState] = useState(() => !!saved)
@@ -93,6 +96,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
   const [error, setError] = useState('')
   const [confirmEdit, setConfirmEdit] = useState(false)
   const [confirmEmailSent, setConfirmEmailSent] = useState(false)
+  const [confirmStep, setConfirmStep] = useState(null) // { status, message, label }
   const additionsKey = `added:${req.id}`
   const [addedItems, setAddedItemsState] = useState(() => draftStore?.[additionsKey] || [])
   const [catalogItems, setCatalogItems] = useState([])
@@ -116,7 +120,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
   function addOrderItem(item = null) {
     const name = item?.display_name || itemSearch.trim()
     if (!name) return
-    setAddedItems([...addedItems, { name, catalog_id: item?.id || null, item_code: item?.item_code || '', order_quantity: '1', order_unit: item?.default_unit || 'case', vendor_notes: '' }])
+    setAddedItems([...addedItems, { name, catalog_id: item?.id || null, item_code: item?.item_code || '', order_quantity: '1', order_unit: item?.default_unit || 'case', vendor_notes: '', unit_price: '' }])
     setItemSearch('')
     setAddingItem(false)
   }
@@ -124,7 +128,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
   useEffect(() => { setNextStatus(status.value) }, [status.value])
 
   function startEditing() {
-    const initialDraft = Object.fromEntries(lines.map(line => [line.key, { order_quantity: line.orderQuantity, order_unit: line.orderUnit, vendor_notes: line.vendorNotes }]))
+    const initialDraft = Object.fromEntries(lines.map(line => [line.key, { order_quantity: line.orderQuantity, order_unit: line.orderUnit, vendor_notes: line.vendorNotes, unit_price: line.unitPrice }]))
     if (draftStore) draftStore[req.id] = initialDraft
     setDraftState(initialDraft)
     setError('')
@@ -148,16 +152,20 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
     setDraft(current => ({ ...current, [key]: { ...current[key], ...patch } }))
   }
 
+  const validPrice = value => { const text = String(value ?? '').trim(); return text === '' || (Number.isFinite(Number(text)) && Number(text) >= 0) }
+
   async function saveOrder() {
+    if (addedItems.some(item => !validPrice(item.unit_price))) { setError('Prices must be 0 or more, or left empty'); return }
     if (addedItems.some(item => !Number.isFinite(Number(item.order_quantity)) || Number(item.order_quantity) <= 0)) { setError('Added items need a quantity greater than 0'); return }
     for (const line of lines) {
       const qty = String(draft[line.key]?.order_quantity ?? '').trim()
       if (qty === '' || !Number.isFinite(Number(qty)) || Number(qty) < 0) { setError(`Order quantity for ${line.name} must be 0 or more`); return }
+      if (!validPrice(draft[line.key]?.unit_price)) { setError(`Price for ${line.name} must be 0 or more, or left empty`); return }
     }
     setSaving(true)
     setError('')
     const res = await updateMeatRequestOrder(token, req.id, {
-      lines: lines.map(line => ({ line_id: line.key, ...draft[line.key], order_quantity: String(draft[line.key].order_quantity).trim() })),
+      lines: lines.map(line => ({ line_id: line.key, ...draft[line.key], order_quantity: String(draft[line.key].order_quantity).trim(), unit_price: String(draft[line.key].unit_price ?? '').trim() })),
       added_items: addedItems,
     })
     setSaving(false)
@@ -169,21 +177,42 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
     onSaved?.()
   }
 
-  async function saveStatus() {
-    if (nextStatus === status.value) return
+  async function saveStatus(target = nextStatus) {
+    if (target === status.value) return
     setSaving(true)
     setError('')
-    const res = await updateMeatRequestOrder(token, req.id, { office_status: nextStatus })
+    const res = await updateMeatRequestOrder(token, req.id, { office_status: target })
     setSaving(false)
     if (!res.ok) { setError(res.error || 'Could not update the status'); return }
     setEditing(false)
-    toast?.success(`REQ-${req.id} → ${MEAT_OFFICE_STATUSES.find(s => s.value === nextStatus)?.label}`)
+    toast?.success(`REQ-${req.id} → ${MEAT_OFFICE_STATUSES.find(s => s.value === target)?.label}`)
     onSaved?.()
   }
 
   const showEmailButton = canProcess && !isArchivedOrTrash && !!req.vendor_name && lines.length > 0 && !['rejected', 'cancelled'].includes(status.value)
+  const openEmailComposer = () => navigate(`/requisitions/email?request=${meatRequestNumber(req.id)}`)
   const vendorEmails = Array.isArray(req.vendor_emails) ? req.vendor_emails : []
   const alreadyEmailed = !!req.vendor_email_sent_at || vendorEmails.some(e => e.status === 'sent') || MEAT_EMAILED_STATUSES.has(status.value)
+
+  // Next step at the top of the card: send to vendor → Mark Ordered → Finish Order.
+  // Every other status is still set with the Office status picker below the items.
+  const showNextStep = canProcess && !isArchivedOrTrash && !MEAT_CLOSED_STATUSES.has(status.value)
+  const vendorName = vendorDisplayName(req.vendor_name) || 'the vendor'
+  const isOrdered = status.value === 'ordered'
+  const nextStepText = editing ? 'Save or cancel your order changes first.'
+    : isOrdered ? `Ordered from ${vendorName}. Finish the order once everything has arrived.`
+    : alreadyEmailed ? `Mark it ordered once ${vendorName} confirms.`
+    : `Send the order to ${vendorName}, then mark it ordered.`
+  const askOrdered = () => setConfirmStep({
+    status: 'ordered',
+    label: 'Yes, mark ordered',
+    message: `Has REQ-${req.id} been ordered from ${vendorName}? This only updates the status. It does not contact the vendor.`,
+  })
+  const askFinish = () => setConfirmStep({
+    status: 'completed',
+    label: 'Yes, finish order',
+    message: `Finish REQ-${req.id}? It will be marked Completed and move to Fulfilled. This does not contact the vendor.`,
+  })
 
   // Kelly's keeps its original table; other vendor catalogs (Imperial Dade, …)
   // always show Item Code + Requested Qty + Order Qty side by side.
@@ -197,9 +226,10 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
     { id: 'notes', label: 'Notes' },
     ...((vendorLayout || editing || anyAdjusted) ? [{ id: 'orderQty', label: 'Order Qty' }] : []),
     ...((!vendorLayout && (editing || anyAdjusted)) ? [{ id: 'orderUnit', label: 'Order Unit' }] : []),
+    ...((editing || anyPriced) ? [{ id: 'price', label: 'Price' }] : []),
     ...((editing || anyAdjusted) ? [{ id: 'vendorNotes', label: 'Vendor Notes' }] : []),
   ])
-  const hiddenColumns = new Set([...orderColumns.hidden].filter(id => !editing || !['orderQty', 'orderUnit', 'vendorNotes', ...(vendorLayout ? ['unit'] : [])].includes(id)))
+  const hiddenColumns = new Set([...orderColumns.hidden].filter(id => !editing || !['orderQty', 'orderUnit', 'price', 'vendorNotes', ...(vendorLayout ? ['unit'] : [])].includes(id)))
   function quantityTotals(order = false) {
     const totals = new Map()
     const add = (quantity, unit) => {
@@ -216,12 +246,34 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
     return [...totals].map(([unit, quantity]) => `${Number(quantity.toFixed(3)).toLocaleString()} ${meatUnitLabel(unit)}`).join(' · ') || '0'
   }
 
+  // Order total of the priced lines (order quantity × price).
+  const priceTotal = [
+    ...lines.map(line => ({ quantity: editing ? draft[line.key]?.order_quantity : line.orderQuantity, price: editing ? draft[line.key]?.unit_price : line.unitPrice })),
+    ...(editing ? addedItems.map(item => ({ quantity: item.order_quantity, price: item.unit_price })) : []),
+  ].reduce((sum, { quantity, price }) => String(price ?? '').trim() === '' ? sum : (sum ?? 0) + (Math.round(Number(quantity) * Number(price) * 100) / 100 || 0), null)
+
   return (
     <div className="request-detail-block meat-office">
       <div className="meat-office-banner">
         <span className={`meat-office-tag${req.source_type === 'meat_catalog' ? '' : ' is-vendor'}`}>{vendorRequestKind(req).icon} {vendorRequestKind(req).banner}</span>
         <span className={`badge ${status.badge} vendor-status-badge vendor-status-${status.value}`}>{status.label}</span>
       </div>
+
+      {salesOrderBox}
+
+      {showNextStep && (
+        <div className="meat-office-actions" role="group" aria-label="Next step">
+          <div className="meat-office-hint"><strong>Next step:</strong> {nextStepText}</div>
+          <div className="meat-office-order-actions">
+            {showEmailButton && !alreadyEmailed && (
+              <button type="button" className="settings-secondary-btn" disabled={saving || editing} onClick={openEmailComposer} title="Opens the email to review. Nothing is sent yet.">Email Vendor</button>
+            )}
+            {!isOrdered && <button type="button" className="btn btn-primary" disabled={saving || editing} onClick={askOrdered}>Mark Ordered</button>}
+            <button type="button" className={isOrdered ? 'btn btn-primary' : 'settings-secondary-btn'} disabled={saving || editing} onClick={askFinish}>Finish Order</button>
+            {onDownloadOrder && <button type="button" className="settings-secondary-btn" disabled={saving || editing} onClick={() => onDownloadOrder(req)} title={`The order to send to ${vendorName}`}>Vendor PDF</button>}
+          </div>
+        </div>
+      )}
 
       <div className="meat-office-info">
         <div><span>Request #</span><strong>REQ-{req.id}</strong></div>
@@ -250,6 +302,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
           <strong>{item.name}<small>Added by Office · Not saved</small></strong>
           <input className="form-input" inputMode="decimal" aria-label={`Quantity for ${item.name}`} value={item.order_quantity} onChange={e => setAddedItems(addedItems.map((line, i) => i === index ? { ...line, order_quantity: e.target.value } : line))} />
           <select className="form-select" aria-label={`Unit for ${item.name}`} value={item.order_unit} onChange={e => setAddedItems(addedItems.map((line, i) => i === index ? { ...line, order_unit: e.target.value } : line))}>{MEAT_UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select>
+          <input className="form-input" inputMode="decimal" placeholder="Price $" aria-label={`Price for ${item.name}`} value={item.unit_price ?? ''} onChange={e => setAddedItems(addedItems.map((line, i) => i === index ? { ...line, unit_price: e.target.value } : line))} />
           <input className="form-input" placeholder="Vendor notes" aria-label={`Vendor notes for ${item.name}`} value={item.vendor_notes} onChange={e => setAddedItems(addedItems.map((line, i) => i === index ? { ...line, vendor_notes: e.target.value } : line))} />
           <button type="button" className="settings-secondary-btn" onClick={() => setAddedItems(addedItems.filter((_, i) => i !== index))}>Remove</button>
         </div>)}
@@ -284,11 +337,19 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
           ) : anyAdjusted && (
             <div className="vfield vfield-wide"><label>Vendor Notes</label><div className={line.vendorNotes ? '' : 'is-empty'}>{line.vendorNotes || '—'}</div></div>
           ))
+          const priceField = show('price') && (editing ? (
+            <div className="vfield has-input"><label>Price $ (per {meatUnitLabel(draft[line.key]?.order_unit || line.orderUnit) || 'unit'})</label>
+              <input className="form-input" inputMode="decimal" value={draft[line.key]?.unit_price ?? ''} onChange={e => updateDraft(line.key, { unit_price: e.target.value })} placeholder="Optional" aria-label={`Price for ${line.name}`} />
+            </div>
+          ) : anyPriced && (
+            <div className="vfield"><label>Price (per {meatUnitLabel(line.orderUnit) || 'unit'})</label><div className={line.unitPrice === '' ? 'is-empty' : ''}>{line.unitPrice === '' ? '—' : formatMoney(line.unitPrice)}</div></div>
+          ))
           const notesField = show('notes') && <div className="vfield vfield-wide"><label>Notes</label><div className={line.notes ? '' : 'is-empty'}>{line.notes || '—'}</div></div>
           return (
             <div key={line.key} className={`vcard${line.adjusted ? ' is-adjusted' : ''}`}>
               <div className="vcard-head">
                 <strong>{show('number') && <span className="vcard-num">{index + 1}.</span>}{line.name}</strong>
+                {line.custom && <span className="vcard-tag">Not in catalog</span>}
                 {line.adjusted && !editing && <span className="vcard-tag">Changed</span>}
               </div>
               {vendorLayout ? (
@@ -297,16 +358,19 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
                   {show('qty') && <div className="vfield"><label>Requested Qty</label><div>{line.requestedQuantity}{unitChanged && <small>{meatUnitLabel(line.requestedUnit).toUpperCase()}</small>}</div></div>}
                   {orderQtyField}
                   {orderUnitField('unit')}
+                  {priceField}
                   {notesField}
                   {(editing || anyAdjusted) && vendorNotesField}
                 </div>
               ) : (
                 <div className="vfield-grid">
+                  {line.itemCode && <div className="vfield vfield-wide"><label>Item Code</label><div>{line.itemCode}</div></div>}
                   {show('qty') && <div className="vfield"><label>Qty</label><div>{line.requestedQuantity}</div></div>}
                   {show('unit') && <div className="vfield"><label>Unit</label><div>{meatUnitLabel(line.requestedUnit).toUpperCase()}</div></div>}
                   {notesField}
                   {(editing || anyAdjusted) && orderQtyField}
                   {(editing || anyAdjusted) && orderUnitField('orderUnit')}
+                  {priceField}
                   {(editing || anyAdjusted) && vendorNotesField}
                 </div>
               )}
@@ -318,6 +382,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
         <strong>Total · {lines.length + (editing ? addedItems.length : 0)} items{editing && ' · Unsaved preview'}</strong>
         <span>Requested: <strong>{quantityTotals()}</strong></span>
         <span>Order: <strong>{quantityTotals(true)}</strong></span>
+        {priceTotal !== null && <span>Price: <strong>{formatMoney(priceTotal)}</strong></span>}
       </div>
       {anyAdjusted && !editing && req.vendor_order?.updated_by && (
         <div className="meat-office-hint">Order adjusted by {req.vendor_order.updated_by}{req.vendor_order.updated_at ? ` · ${formatDate(req.vendor_order.updated_at, true)}` : ''}. Requested quantities are kept as submitted by {deptName || 'the department'}.</div>
@@ -350,7 +415,7 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
                     type="button"
                     className="settings-secondary-btn meat-email-btn"
                     disabled={saving}
-                    onClick={() => navigate(`/requisitions/email?request=${meatRequestNumber(req.id)}`)}
+                    onClick={openEmailComposer}
                     title={`Open the Email Vendor composer for REQ-${req.id} (nothing is sent yet)`}
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M22 6l-10 7L2 6" /></svg>
@@ -371,6 +436,12 @@ export default function MeatRequestOfficePanel({ req, deptName, canProcess, toke
         confirmLabel="Return to Draft & Edit"
         onConfirm={unsubmitAndEdit}
         onCancel={() => setConfirmEdit(false)}
+      />}
+      {confirmStep && <ConfirmModal
+        message={confirmStep.message}
+        confirmLabel={confirmStep.label}
+        onConfirm={() => { const target = confirmStep.status; setConfirmStep(null); saveStatus(target) }}
+        onCancel={() => setConfirmStep(null)}
       />}
       {confirmEmailSent && <ConfirmModal
         message={`Has the vendor email for REQ-${req.id} actually been sent? Only confirm after sending it. Updating this status does not send an email.`}

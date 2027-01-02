@@ -88,7 +88,7 @@ function MeatVendorPicker({ vendors, loading, valueName, disabled, onSelect, onA
 // hidden, so an unsaved draft survives switching actions.
 // onOpenForm — asks the parent to show the form (used by Edit).
 // onDirtyChange(bool) — reports whether the form holds unsaved input.
-export default function MeatInvoices({ session, canCreate, canEdit, showForm = true, onOpenForm, onDirtyChange }) {
+export default function MeatInvoices({ session, canCreate, canEdit, showForm = true, onOpenForm, onDirtyChange, refreshKey = 0 }) {
   const token = session?.token
   const [vendors, setVendors] = useState([])
   const [vendorsLoading, setVendorsLoading] = useState(true)
@@ -132,7 +132,7 @@ export default function MeatInvoices({ session, canCreate, canEdit, showForm = t
   useEffect(() => {
     loadVendors()
     loadInvoices()
-  }, [loadVendors, loadInvoices])
+  }, [loadVendors, loadInvoices, refreshKey])
 
   const formEnabled = editing ? canEdit : canCreate
   const isPaid = form.paymentStatus === 'paid'

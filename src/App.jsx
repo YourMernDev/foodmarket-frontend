@@ -92,6 +92,7 @@ const DEFAULT_CONFIG = {
         { id: 'requisitions.archive', label: 'Archive requests' },
         { id: 'requisitions.trash', label: 'Trash requests' },
         { id: 'requisitions.permanentDelete', label: 'Permanently delete requests' },
+        { id: 'requisitions.manageCatalog', label: 'Add and remove Meat Department catalog items (Meat Department only)' },
       ],
     },
     {

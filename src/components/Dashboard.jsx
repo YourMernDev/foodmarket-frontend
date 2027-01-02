@@ -5,6 +5,7 @@ const OrdersTab = lazy(() => import('./OrdersTab.jsx'))
 const RequisitionsTab = lazy(() => import('./RequisitionsTab.jsx'))
 const NewRequestTab = lazy(() => import('./NewRequestTab.jsx'))
 const VendorEmailComposer = lazy(() => import('./VendorEmailComposer.jsx'))
+const RequestCatalogSettings = lazy(() => import('./RequestCatalogSettings.jsx'))
 const SettingsTab = lazy(() => import('./SettingsTab.jsx'))
 const PurchaseOrderTab = lazy(() => import('./PurchaseOrderTab.jsx'))
 const BalanceSheetTab = lazy(() => import('./BalanceSheetTab.jsx'))
@@ -253,8 +254,10 @@ const ROUTE_TO_TAB = Object.fromEntries(Object.entries(TAB_ROUTES).map(([k, v]) 
 // Case and lead detail sub-routes stay inside Customer Inbox.
 // Requisitions → Email Vendor (Meat Request "Send Email") stays inside Requisitions.
 const REQ_EMAIL_PATH = '/requisitions/email'
+// Requisitions → Settings (Meat Department manager's catalog) too.
+const REQ_SETTINGS_PATH = '/requisitions/settings'
 // Old links: the Schedule section was called Availability (/availability) until 2026-11-23.
-const tabForPath = path => ROUTE_TO_TAB[path] || (path === '/availability' ? 'availability' : null) || (/^\/customer-inbox\/.+\/?$/.test(path) ? 'customerinbox' : path === REQ_EMAIL_PATH ? 'reqs' : undefined)
+const tabForPath = path => ROUTE_TO_TAB[path] || (path === '/availability' ? 'availability' : null) || (/^\/customer-inbox\/.+\/?$/.test(path) ? 'customerinbox' : path === REQ_EMAIL_PATH || path === REQ_SETTINGS_PATH ? 'reqs' : undefined)
 
 export default function Dashboard({ config: initialConfig, session, dept: initialDept, onLogout, theme, onToggleTheme }) {
   const toast = useToast()
@@ -1288,7 +1291,11 @@ export default function Dashboard({ config: initialConfig, session, dept: initia
             />
           )}
 
-          {tab === 'reqs' && location.pathname !== REQ_EMAIL_PATH && (
+          {tab === 'reqs' && location.pathname === REQ_SETTINGS_PATH && (
+            <RequestCatalogSettings token={session.token} dept={dept} access={access} toast={toast} onBack={() => navigate(TAB_ROUTES.reqs)} />
+          )}
+
+          {tab === 'reqs' && location.pathname !== REQ_EMAIL_PATH && location.pathname !== REQ_SETTINGS_PATH && (
             <RequisitionsTab
               reqs={visReqs} dept={dept} access={access} config={config} token={session.token} onRefresh={() => { load(); reloadReqs() }} toast={toast}
               onPackageVoided={(reqId, packageId) => setReqs(prev => prev.map(r => {

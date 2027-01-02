@@ -94,6 +94,13 @@ export function isPinSession(session) {
   }
 }
 
+// Requisitions → Settings: the Meat Department manager edits that department's catalog.
+// Must match canManageCatalog() in the API's requestCatalogAdmin.service.
+export function canManageRequestCatalog(dept, access) {
+  if (!access || access.frontEnd) return false
+  return access.has('*') || (dept?.id === 'meat' && access.has('requisitions.manageCatalog'))
+}
+
 // Old "manager / office department sees everything" shortcut — never on a front end device.
 export function legacyAdmin(dept, access) {
   if (access?.frontEnd) return false

@@ -85,12 +85,14 @@ export function meatOrderLines(req) {
       key,
       name: line.name,
       itemCode: line.item_code || '',
+      custom: line.custom === true, // typed by the department, not in the vendor catalog
       requestedQuantity: String(line.quantity ?? ''),
       requestedUnit: line.unit || '',
       notes: line.notes || '',
       orderQuantity: order ? String(order.order_quantity) : String(line.quantity ?? ''),
       orderUnit: order ? order.order_unit : (line.unit || ''),
       vendorNotes: order?.vendor_notes || '',
+      unitPrice: order?.unit_price ?? '', // per order unit, entered by Office; '' = no price
       adjusted: !!order && (Number(order.order_quantity) !== Number(line.quantity) || order.order_unit !== line.unit),
       adjustedBy: order?.updated_by || '',
     }
@@ -162,7 +164,7 @@ function buildCatalogVendorEmailBody(req, business) {
   return out.join('\n')
 }
 
-// Kelly's Meat Request email — content intentionally unchanged.
+// Kelly's Meat Request email. The item code is listed once the catalog has one.
 function buildKellysEmailBody(req, business) {
   const businessName = business?.name || 'International Food Market'
   const out = [
@@ -175,7 +177,9 @@ function buildKellysEmailBody(req, business) {
   if (req.needed_by) out.push(`Needed By: ${formatLongDate(req.needed_by)}`)
   out.push('', 'Items Requested:', '')
   vendorEmailLines(req).forEach((line, index) => {
-    out.push(`${index + 1}. ${line.name}`, `   Quantity: ${quantityPhrase(line.orderQuantity, line.orderUnit)}`)
+    out.push(`${index + 1}. ${line.name}`)
+    if (line.itemCode) out.push(`   Item Code: ${line.itemCode}`)
+    out.push(`   Quantity: ${quantityPhrase(line.orderQuantity, line.orderUnit)}`)
     if (line.vendorNotes) out.push(`   Note: ${line.vendorNotes}`)
     out.push('')
   })

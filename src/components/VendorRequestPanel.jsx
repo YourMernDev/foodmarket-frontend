@@ -12,11 +12,13 @@ import { MEAT_UNITS, meatUnitLabel, vendorDisplayName } from '../meatRequest.js'
 
 const URGENCIES = [{ value: 'normal', label: 'Normal' }, { value: 'soon', label: 'Soon' }, { value: 'urgent', label: 'Urgent' }]
 
-export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSubmitted }) {
+// allowCustom (Meat Dept): staff may also type an item the catalog doesn't have.
+export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSubmitted, allowCustom = false }) {
   const catalog = vendorCatalog.items || []
   const isMeat = vendorCatalog.source_type === 'meat_catalog'
   const purposes = vendorCatalog.purposes || []
   const [search, setSearch] = useState('')
+  const [customName, setCustomName] = useState('')
   const [lines, setLines] = useState([])
   const [neededBy, setNeededBy] = useState('')
   const [priority, setPriority] = useState('normal')
@@ -103,6 +105,17 @@ export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSu
     setFocusLineId(lineId)
   }
 
+  function addCustomItem(typed) {
+    const name = typed.trim().replace(/\s+/g, ' ')
+    if (!name) { setError('Type the name of the item you need first'); return }
+    const lineId = `custom_${Date.now()}`
+    setLines(current => [...current, { lineId, custom: true, meat_catalog_id: null, name, item_code: '', quantity: '', unit: 'case', notes: '' }])
+    setCustomName('')
+    setSearch('')
+    setError('')
+    setFocusLineId(lineId)
+  }
+
   function updateLine(lineId, patch) {
     setLines(current => current.map(line => line.lineId === lineId ? { ...line, ...patch } : line))
   }
@@ -128,6 +141,7 @@ export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSu
       line_id: line.lineId,
       source_type: vendorCatalog.source_type,
       meat_catalog_id: line.meat_catalog_id,
+      ...(line.custom ? { custom: true } : {}),
       name: line.name,
       quantity: String(line.quantity).trim(),
       unit: line.unit,
@@ -138,6 +152,7 @@ export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSu
       to_dept: 'office',
       type: 'supplies',
       source_type: vendorCatalog.source_type,
+      vendor_id: vendorCatalog.vendor_id,
       request_items: requestItems,
       quantity: requestItems.length === 1 ? requestItems[0].quantity : String(requestItems.length),
       unit: requestItems.length === 1 ? requestItems[0].unit : 'items',
@@ -205,8 +220,19 @@ export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSu
                 </tr>
               )
             })}</tbody></table>}
-            {noMatches && <div className="catalog-empty">No {vendorName} items match "{search.trim()}".</div>}
+            {noMatches && <div className="catalog-empty">
+              No {vendorName} items match "{search.trim()}".
+              {allowCustom && <div style={{ marginTop: 10 }}><button type="button" className="vendor-catalog-add" onClick={() => addCustomItem(search)}>+ Add "{search.trim()}" as a custom item</button></div>}
+            </div>}
           </div>
+          {allowCustom && <div className="rq-subsection" style={{ marginTop: 16 }}>
+            <div className="rq-subsection-label">Not in the catalog?</div>
+            <div className="rq-subsection-hint">Type the name of what you need. Office will see that it is a custom item.</div>
+            <div className="special-item-row">
+              <input className="form-input" value={customName} maxLength={200} aria-label="Custom item name" placeholder="Custom item name" onChange={e => { setCustomName(e.target.value); setError('') }} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustomItem(customName) } }} />
+              <button type="button" className="settings-secondary-btn large" onClick={() => addCustomItem(customName)}>+ Add Custom Item</button>
+            </div>
+          </div>}
         </div>
       </div>
 
@@ -228,6 +254,7 @@ export default function VendorRequestPanel({ catalog: vendorCatalog, token, onSu
                     </div>
                     <div className="cart-line-meta">
                       <span className={`source-badge source-${vendorCatalog.source_type}`}>{vendorName}</span>
+                      {line.custom && <span className="source-badge source-special_request">Custom item</span>}
                       <span className={`cart-line-status ${isReady ? 'is-ready' : 'is-incomplete'}`}>{isReady ? 'Ready ✓' : 'Needs quantity'}</span>
                     </div>
                     {line.item_code && <div className="cart-line-sku">Item Code: {line.item_code}</div>}

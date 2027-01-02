@@ -15820,3 +15820,61 @@ th .vp-line { padding-top: 0; padding-bottom: 0; }
 .irc-note { padding: 6px 0; }
 .irc-link { margin-left: 10px; border: 0; background: none; padding: 0; color: #054737; font: inherit; font-size: 12px; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .pe-cf .irc-list li, .pe-cf .irc-list li b { color: #222; }
+
+/* Type-to-search dropdown (SearchSelect) */
+.ss-picker input[type="search"] { width: 280px; max-width: 100%; }
+.meat-inv-vendor-menu.ss-menu { right: auto; min-width: max(100%, 360px); max-width: 90vw; max-height: 320px; overflow-y: auto; font-weight: 500; }
+.ss-menu button { flex-shrink: 0; text-align: left; }
+@media (max-width: 640px) { .ss-picker input[type="search"] { width: 100%; } .meat-inv-vendor-menu.ss-menu { min-width: 100%; } }
+.ss-picker input[type="search"]::-webkit-search-cancel-button { display: none; }
+.ss-picker input[type="search"] { text-overflow: ellipsis; }
+
+/* Search inside Reopen / Correct invoice */
+.ic-find { position: sticky; top: -14px; z-index: 4; display: flex; align-items: center; gap: 10px; background: #fff; padding: 8px 0; margin-bottom: 4px; }
+.ic-page .ic-find { top: 0; }
+.ic-find input { flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 8px; border: 1px solid #cfe1cc; background: #fff; color: #14241a; font: inherit; }
+.ic-find input:focus { outline: none; border-color: #377b48; box-shadow: 0 0 0 2px rgba(55,123,72,.15); }
+.ic-find span { font-size: 13px; font-weight: 700; color: #054737; white-space: nowrap; }
+
+/* Requisitions → Settings: add an item to the department catalog */
+.req-catalog-add { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 130px auto; gap: 12px; align-items: end; margin-top: 14px; }
+.req-catalog-new { grid-template-columns: minmax(0, 480px) auto; justify-content: start; }
+@media (max-width: 720px) { .req-catalog-add { grid-template-columns: 1fr; } }
+
+/* Purchase orders (Requisitions, Inventory 2, Settings → Inventory Pages) */
+.so-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface2); }
+.so-box-text { display: grid; gap: 3px; flex: 1 1 240px; min-width: 0; font-size: 13px; color: var(--text2); overflow-wrap: anywhere; }
+.so-box-text strong { font-size: 14px; color: var(--text); }
+.so-box-text p { margin: 4px 0; white-space: pre-line; color: var(--text); }
+.so-box-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.so-box .btn, .so-box .settings-secondary-btn { min-height: 42px; }
+.so-form { display: grid; gap: 10px; }
+.so-form .form-label { margin: 4px 0 0; }
+.so-form .so-lines { width: 100%; }
+.so-form .form-title, .so-form .form-sub { margin: 0; }
+.so-form .cm-actions { justify-content: flex-end; margin-top: 6px; }
+.so-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 12px; }
+.so-form-grid .form-label { display: block; margin-bottom: 6px; }
+.so-total { text-align: right; }
+.cm-modal.so-form:has(.so-edit-lines) { max-width: 860px; }
+.so-edit-lines td:nth-child(n+3) { width: 120px; }
+.so-edit-lines .form-input, .so-edit-lines .form-select { width: 100%; min-width: 0; margin: 0; }
+.so-left-off > td:first-child strong { text-decoration: line-through; opacity: .6; }
+.so-remove-item { display: block; margin-top: 2px; padding: 4px 0; border: 0; background: none; color: var(--text2); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.so-add-items { margin: 0; }
+@media (max-width: 640px) {
+  .so-edit-lines thead { display: none; }
+  .so-edit-lines tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); }
+  .so-edit-lines td, .so-edit-lines td:first-child, .so-edit-lines td:nth-child(n+2) { width: auto; padding: 6px 10px; border: 0; }
+  .so-edit-lines .form-input, .so-edit-lines .form-select { padding-left: 10px; padding-right: 10px; }
+  .so-edit-lines .form-select { padding-right: 22px; background-position: right 6px center; }
+  .so-edit-lines td:first-child, .so-edit-lines td:nth-child(2) { grid-column: 1 / -1; }
+  .so-edit-lines td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 11px; color: var(--text2); }
+}
+.so-views { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.so-sub { display: block; margin-top: 2px; color: var(--text2); }
+.so-depts { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 16px 0 0; padding: 0; border: 0; }
+.so-depts legend { margin-bottom: 8px; }
+.so-depts label { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; }
+@media (max-width: 640px) { .so-form-grid { grid-template-columns: 1fr; } }
+.req-catalog-row-actions { flex-wrap: nowrap; justify-content: center; }

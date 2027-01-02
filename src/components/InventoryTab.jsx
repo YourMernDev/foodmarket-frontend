@@ -308,7 +308,7 @@ function InventoryTabs({ active, onChange, only, hide = [] }) {
   )
 }
 
-export default function InventoryTab({ config, dept, session, access, adminOverride = false }) {
+export default function InventoryTab({ config, dept, session, access, toast, adminOverride = false }) {
   const [data, setData] = useState(readInventory)
   const [active, setActive] = usePersistedView('inventory', 'products')
   const [workspaceId, setWorkspaceId] = useState('inventory1')
@@ -387,7 +387,7 @@ export default function InventoryTab({ config, dept, session, access, adminOverr
       </div>}
 
       {workspaceId === 'inventory2' && (!restricted || canReceive || canEditInvoices) ? (
-        <MeatInventory session={session} canCreate={canReceive} canEdit={canReceive || canEditInvoices} />
+        <MeatInventory session={session} config={config} toast={toast} canCreate={canReceive} canEdit={canReceive || canEditInvoices} />
       ) : (
         <>
       {restricted && !screens.length

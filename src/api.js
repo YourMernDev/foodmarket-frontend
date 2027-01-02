@@ -738,6 +738,46 @@ export async function fetchRequestCatalogs(token, requestId = null) {
   }
 }
 
+// Requisitions → Settings (Meat Department manager): the catalogs they may edit.
+async function catalogAdminCall(token, path, options = {}) {
+  try {
+    const res = await fetch(`${API_BASE}/request-catalogs${path}`, { ...options, headers: authHeaders(token) })
+    const data = await safeJson(res)
+    return { ok: res.ok && !!data?.ok, catalogs: data?.catalogs || [], items: data?.items || [], error: data?.error || (res.ok ? '' : 'Could not save the catalog. Please try again.') }
+  } catch (error) {
+    return { ok: false, catalogs: [], items: [], error: error?.message || 'Could not reach the server.' }
+  }
+}
+export const fetchManagedCatalogs = token => catalogAdminCall(token, '/manage')
+export const addCatalogVendorItem = (token, vendorId, item) => catalogAdminCall(token, `/${vendorId}/items`, { method: 'POST', body: JSON.stringify(item) })
+export const createVendorCatalog = (token, vendorName) => catalogAdminCall(token, '', { method: 'POST', body: JSON.stringify({ vendor_name: vendorName }) })
+export const changeCatalogVendorItem = (token, vendorId, itemId, changes) => catalogAdminCall(token, `/${vendorId}/items/${itemId}`, { method: 'PATCH', body: JSON.stringify(changes) })
+export const removeCatalogVendorItem = (token, vendorId, itemId) => catalogAdminCall(token, `/${vendorId}/items/${itemId}`, { method: 'DELETE' })
+
+// Purchase orders (Office → outside vendor), made from a department request.
+async function salesOrderCall(token, path = '', options = {}) {
+  try {
+    const isForm = options.body instanceof FormData
+    const res = await fetch(`${API_BASE}/sales-orders${path}`, { ...options, headers: isForm ? authOnlyHeaders(token) : authHeaders(token) })
+    const data = await safeJson(res)
+    return { ...data, ok: res.ok && !!data?.ok, error: data?.error || (res.ok ? '' : 'Could not save the purchase order. Please try again.') }
+  } catch (error) {
+    return { ok: false, error: error?.message || 'Could not reach the server.' }
+  }
+}
+const invoiceForm = (fields, file) => {
+  const form = new FormData()
+  Object.entries(fields).forEach(([key, value]) => form.append(key, value))
+  if (file) form.append('file', file)
+  return form
+}
+export const fetchSalesOrders = token => salesOrderCall(token)
+export const createSalesOrder = (token, fields) => salesOrderCall(token, '', { method: 'POST', body: JSON.stringify(fields) })
+export const updateSalesOrder = (token, id, fields) => salesOrderCall(token, `/${id}`, { method: 'PATCH', body: JSON.stringify(fields) })
+export const removeSalesOrder = (token, id) => salesOrderCall(token, `/${id}`, { method: 'DELETE' })
+export const recordSalesOrderInvoice = (token, id, fields, file) => salesOrderCall(token, `/${id}/invoice`, { method: 'POST', body: invoiceForm(fields, file) })
+export const completeServiceOrder = (token, id, fields, file) => salesOrderCall(token, `/${id}/complete`, { method: 'POST', body: invoiceForm(fields, file) })
+
 export async function uploadRequestPhoto(token, file) {
   if (!file) return { ok: true, fileName: '' }
   try {
